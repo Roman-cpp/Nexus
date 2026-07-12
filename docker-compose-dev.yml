@@ -1,0 +1,192 @@
+name: nexus-local
+
+services:
+  # ── API Gateway ──────────────────────────────────────────────────────────────
+  gateway:
+    image: nginx:1.27-alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/includes:/etc/nginx/includes:ro
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      nexus-service:
+        condition: service_healthy
+      nexus-service-frontend:
+        condition: service_started
+    restart: unless-stopped
+
+  # ── Auth Migrations ───────────────────────────────────────────────────────────
+  auth-migrate:
+    build:
+      context: ./services/auth-service
+      dockerfile: ../../docker/auth-service/Dockerfile.prod
+    entrypoint: ["/app/auth-migrate"]
+    command: ["up"]
+    restart: on-failure
+    depends_on:
+      auth-db:
+        condition: service_healthy
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+ 
+  # ── Auth Service (hot-reload через air) ──────────────────────────────────────
+  auth-service:
+    build:
+      context: ./services/auth-service
+      dockerfile: ../../docker/auth-service/Dockerfile.dev
+    restart: unless-stopped
+    volumes:
+      - ./services/auth-service:/app
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+    depends_on:
+      auth-db:
+        condition: service_healthy
+      auth-migrate:
+        condition: service_completed_successfully
+    environment:
+      SERVICE_NAME: ${AUTH_SERVICE_NAME}
+      SERVICE_ENV: ${SERVICE_ENV}
+      SERVICE_PORT: ${AUTH_SERVICE_PORT}
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_PATH_PREFIX: ${COOKIE_PATH_PREFIX:-/api/auth}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:$${SERVICE_PORT}/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 90s # первая сборка в air при холодном старте
+
+  # ── Nexus Migrations ─────────────────────────────────────────────────────────────
+
+  nexus-migrate:
+    build:
+      context: ./services/nexus-service
+      dockerfile: ../../docker/nexus-service/Dockerfile.prod
+    entrypoint: ["/app/nexus-migrate", "-dsn=/data/nexus.sqlite"]
+    restart: on-failure
+    environment:
+      SERVICE_NAME: ${NEXUS_SERVICE_NAME}
+      SERVICE_ENV: ${SERVICE_ENV}
+      DSN: /data/nexus.sqlite
+    volumes:
+      - nexus_data:/data
+
+  # ── Nexus Service (hot-reload через air) ──────────────────────────────────────
+  nexus-service:
+    build:
+      context: ./services/nexus-service
+      dockerfile: ../../docker/nexus-service/Dockerfile.dev
+    restart: unless-stopped
+    depends_on:
+      nexus-migrate:
+        condition: service_completed_successfully
+    environment:
+      DSN: /data/nexus.sqlite
+    volumes:
+      - ./services/nexus-service:/app
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+      - nexus_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s # первая CGO-сборка (sqlite) в air небыстрая
+
+  # ── Nexus Frontend ────────────────────────────────────────────────────────────
+  nexus-service-frontend:
+    build:
+      context: ./services/nexus-service-frontend
+      dockerfile: ../../docker/nexus-service-frontend/Dockerfile.prod
+    restart: unless-stopped
+
+  # ── Postgres (auth-service dependency) ───────────────────────────────────────
+  auth-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    volumes:
+      - auth_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Loki (хранилище логов) ────────────────────────────────────────────────────
+  loki:
+    image: grafana/loki:3.4.2
+    restart: unless-stopped
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./docker/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+
+  # ── Promtail (сбор логов контейнеров) ────────────────────────────────────────
+  promtail:
+    image: grafana/promtail:3.4.2
+    restart: unless-stopped
+    command: -config.file=/etc/promtail/promtail-config.yml
+    volumes:
+      - ./docker/promtail/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+
+  # ── Prometheus (метрики) ─────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+  # ── Grafana (дашборды: логи + метрики) ───────────────────────────────────────
+  grafana:
+    image: grafana/grafana:11.6.0
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - loki
+      - prometheus
+
+volumes:
+  auth_db_data:
+  nexus_data:
+  go_mod_cache:
+  go_build_cache:
+  loki_data:
+  prometheus_data:
+  grafana_data:

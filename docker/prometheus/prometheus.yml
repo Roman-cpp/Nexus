@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Раскомментируй, когда сервисы начнут отдавать /metrics
+  # - job_name: auth-service
+  #   static_configs:
+  #     - targets: ["auth-service:8081"]
+  #
+  # - job_name: nexus-service
+  #   static_configs:
+  #     - targets: ["nexus-service:8080"]
