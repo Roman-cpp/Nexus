@@ -111,12 +111,18 @@ services:
       retries: 5
       start_period: 120s # первая CGO-сборка (sqlite) в air небыстрая
 
-  # ── Nexus Frontend ────────────────────────────────────────────────────────────
+  # ── Nexus Frontend (hot-reload через vite dev server) ──────────────────────────
   nexus-service-frontend:
     build:
       context: ./services/nexus-service-frontend
-      dockerfile: ../../docker/nexus-service-frontend/Dockerfile.prod
+      dockerfile: ../../docker/nexus-service-frontend/Dockerfile.dev
     restart: unless-stopped
+    volumes:
+      - ./services/nexus-service-frontend:/app
+      - /app/node_modules
+    environment:
+      # внутри контейнера "localhost" — это сам контейнер, а не gateway
+      VITE_SERVICE_GATEWAY_DEV_PROXY_TARGET: http://gateway
 
   # ── Postgres (auth-service dependency) ───────────────────────────────────────
   auth-db:
