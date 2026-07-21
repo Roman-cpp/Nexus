@@ -1,0 +1,154 @@
+# Рендерится entrypoint'ом образа nginx (envsubst) в /etc/nginx/conf.d/gateway.conf.
+# Подставляется только ${DOMAIN} — остальные "$..." являются встроенными
+# переменными nginx и не тронуты, т.к. одноимённых env-переменных в контейнере нет.
+
+# ---------- HTTP: ACME-challenge + редирект на HTTPS ----------
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    # сюда стучится certbot (webroot-метод) при выпуске/продлении сертификата
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location = /health {
+        default_type application/json;
+        return 200 '{"status":"ok","service":"gateway"}';
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ---------- HTTPS ----------
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMAIN};
+
+    ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 10m;
+
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+
+    error_page 429 = @rate_limited;
+
+    location = /health {
+        default_type application/json;
+        return 200 '{"status":"ok","service":"gateway"}';
+    }
+
+    # ---------- БЛОКИРОВКА СЛУЖЕБНЫХ ENDPOINT'ОВ ----------
+    # 404, а не 403 — не подтверждаем, что endpoint существует.
+    # Эти regex-локации стоят раньше сервисных, поэтому срабатывают первыми.
+    location ~ ^/api/(auth|nexus)/v1/(internal|admin|metrics|debug|swagger)(/|$) {
+        return 404;
+    }
+    location ~ ^/(metrics|debug|swagger)(/|$) {
+        return 404;
+    }
+
+    # ---------- AUTH SERVICE ----------
+
+    location = /auth/health {
+        set $upstream http://auth-service:8080;
+        rewrite ^ /health break;
+        proxy_pass $upstream;
+        include includes/proxy_headers.conf;
+    }
+
+    # auth-service: /api/auth/v1/** → /api/v1/**
+    location ~ ^/api/auth(/v1/.*)$ {
+        limit_req zone=auth_rl burst=20 nodelay;
+
+        set $upstream http://auth-service:8080;
+        rewrite ^/api/auth(/v1/.*)$ /api$1 break;
+        proxy_pass $upstream;
+        include includes/proxy_headers.conf;
+
+        # зачищаем «доверенные» заголовки — их выставляет только гейтвей
+        proxy_set_header X-User-Id "";
+        proxy_set_header X-User-Roles "";
+    }
+
+    # ---------- ВНУТРЕННИЙ ПОДЗАПРОС ВАЛИДАЦИИ ----------
+    # сюда nginx ходит сам, снаружи недоступен из-за `internal`
+    location = /_auth_validate {
+        internal;
+        # ВАЖНО: subrequest разделяет переменные с основным запросом,
+        # поэтому имя переменной здесь не должно совпадать с $upstream
+        # из сервисных локаций — иначе перетрёт адрес основного проксирования
+        set $auth_upstream http://auth-service:8080;
+        rewrite ^ /api/v1/auth/me break;
+        proxy_pass $auth_upstream;
+        proxy_method GET;
+
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Host $host;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Request-ID $request_id;
+    }
+
+    # ---------- NEXUS SERVICE ----------
+
+    location = /nexus/health {
+        set $upstream http://nexus-service:8080;
+        rewrite ^ /health break;
+        proxy_pass $upstream;
+        include includes/proxy_headers.conf;
+    }
+
+    # nexus-service: /api/nexus/v1/** → /api/v1/**  (только для авторизованных)
+    location ~ ^/api/nexus(/v1/.*)$ {
+        auth_request /_auth_validate;
+
+        auth_request_set $auth_user   $upstream_http_x_user_id;
+        auth_request_set $auth_roles  $upstream_http_x_user_roles;
+
+        # под /api/nexus/v1/files живёт загрузка файлов
+        client_max_body_size 100m;
+
+        set $upstream http://nexus-service:8080;
+        rewrite ^/api/nexus(/v1/.*)$ /api$1 break;
+        proxy_pass $upstream;
+        include includes/proxy_headers.conf;
+        proxy_set_header X-User-Id    $auth_user;
+        proxy_set_header X-User-Roles $auth_roles;
+
+        error_page 401 = @unauthorized;
+        error_page 403 = @forbidden;
+    }
+
+    location @unauthorized {
+        default_type application/json;
+        return 401 '{"error":"unauthorized"}';
+    }
+
+    location @forbidden {
+        default_type application/json;
+        return 403 '{"error":"forbidden"}';
+    }
+
+    location @rate_limited {
+        default_type application/json;
+        return 429 '{"error":"too_many_requests"}';
+    }
+
+    # ---------- NEXUS FRONTEND ----------
+    location / {
+        set $upstream http://nexus-service-frontend:80;
+        proxy_pass $upstream;
+        include includes/proxy_headers.conf;
+    }
+}

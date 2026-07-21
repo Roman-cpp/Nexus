@@ -1,146 +1,267 @@
 # Nexus
 
-Монорепозиторий инфраструктуры: gateway (nginx), сервис аутентификации, сервис Nexus (API + фронтенд) и стек наблюдаемости (Loki/Promtail/Prometheus/Grafana).
+Платформа личных утилит с единым gateway, отдельным auth-сервисом и стеком наблюдаемости (логи + метрики). Состоит из трёх приложений и общей инфраструктуры, поднимаемых через Docker Compose.
 
-## Состав сервисов
+## Содержание
 
-| Сервис                    | Путь                              | Стек                         | БД                          |
-|---------------------------|------------------------------------|-------------------------------|------------------------------|
-| `gateway`                 | `docker/nginx`                     | nginx                         | —                             |
-| `auth-service`            | `services/auth-service`            | Go                             | Postgres (`auth-db`)         |
-| `nexus-service`           | `services/nexus-service`           | Go (CGO + SQLite)             | SQLite-файл на volume `nexus_data` |
-| `nexus-service-frontend`  | `services/nexus-service-frontend`  | React + Vite (bun)             | —                             |
-| `loki` / `promtail`       | `docker/loki`, `docker/promtail`   | сбор и хранение логов          | —                             |
-| `prometheus` / `grafana`  | `docker/prometheus`, `docker/grafana` | метрики и дашборды          | —                             |
+- [Архитектура](#архитектура)
+- [Стек](#стек)
+- [Быстрый старт (dev)](#быстрый-старт-запуск-в-контейнерах)
+- [Продакшн](#продакшн)
+- [Миграции отдельно от сервисов](#миграции-отдельно-от-сервисов)
+- [Переменные окружения](#переменные-окружения)
+- [Наблюдаемость](#наблюдаемость-логи-и-метрики)
+- [Структура репозитория](#структура-репозитория)
 
-Gateway публикует:
-- `auth-service` под `/api/auth/v1/**`
-- `nexus-service` под `/api/nexus/v1/**` (проксируется только после проверки авторизации через `auth-service`)
-- `nexus-service-frontend` под `/`
+## Архитектура
 
-## Требования
-
-- Docker + Docker Compose
-- Go 1.24+ (только для локального запуска сервисов без Docker)
-- Bun (только для локального запуска фронтенда без Docker)
-
-## Быстрый старт (весь стек в Docker)
-
-1. Скопировать переменные окружения:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-   Обязательно задать `JWT_SECRET` (сервис `auth-service` не запустится без него):
-
-   ```bash
-   openssl rand -hex 32
-   ```
-
-2. Поднять весь стек (dev-режим, hot-reload через `air`):
-
-   ```bash
-   docker compose -f docker-compose-dev.yml up --build
-   ```
-
-   При старте автоматически:
-   - поднимается `auth-db` (Postgres);
-   - выполняются миграции `auth-migrate` и `nexus-migrate` (сервисы стартуют только после их успешного завершения — `service_completed_successfully`);
-   - стартуют `auth-service`, `nexus-service`, `nexus-service-frontend`, `gateway` и стек наблюдаемости.
-
-3. Проверить:
-   - Gateway: http://localhost/health
-   - Grafana: http://localhost:3000
-   - Prometheus: http://localhost:9090
-
-Поднять только часть стека (например, без Grafana/Prometheus/Loki):
-
-```bash
-docker compose -f docker-compose-dev.yml up --build gateway auth-service nexus-service nexus-service-frontend
+```
+                        ┌───────────────┐
+                 :80 →  │    gateway    │  nginx: роутинг, rate-limit, auth_request
+                        └───────┬───────┘
+              ┌──────────────────────────────────┐
+              ▼                  ▼                ▼
+      ┌──────────────┐   ┌──────────────┐  ┌─────────────────┐
+      │ auth-service  │   │ nexus-service │  │ nexus-frontend  │
+      │  Go + Postgres│   │ Go + SQLite   │  │ React + Vite    │
+      └──────┬───────┘   └──────┬───────┘  └─────────────────┘
+             │                  │
+        ┌────▼────┐        ┌────▼────┐
+        │ auth-db │        │  SQLite  │
+        │ Postgres│        │  volume  │
+        └─────────┘        └─────────┘
 ```
 
-## Миграции отдельно для каждого микросервиса
+| Сервис | Назначение | Технологии |
+|---|---|---|
+| `gateway` | единая точка входа, проксирование `/api/auth/**` и `/api/nexus/**`, авторизация запросов к nexus через `auth_request`, rate-limit, JSON-логи | nginx |
+| `auth-service` | регистрация/логин, JWT (access + refresh в cookie), пользователи | Go, PostgreSQL |
+| `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги | Go, SQLite (CGO) |
+| `nexus-service-frontend` | UI поверх nexus-service API | React 19, Vite, TypeScript, Zustand, TanStack Query |
+| `loki` + `promtail` | сбор и хранение логов контейнеров | Grafana Loki |
+| `prometheus` | сбор метрик | Prometheus |
+| `grafana` | дашборды логов и метрик | Grafana |
 
-Миграции у каждого сервиса свои: у `auth-service` — это `golang-migrate` поверх Postgres с поддержкой `up`/`down`/`version`; у `nexus-service` — свой минимальный раннер поверх SQLite, который умеет только `up`.
+Публично из всех бэкендов открыт только `gateway` (порт 80) — `auth-service` и `nexus-service` доступны только внутри Docker-сети (`expose`, без `ports`). Доступ к `nexus-service` через gateway требует валидной сессии: nginx делает internal-подзапрос `/_auth_validate` в `auth-service` перед проксированием.
 
-### auth-service (Postgres)
+## Стек
 
-**Через Docker Compose** (использует тот же образ и переменные, что и compose-файл; поднимет `auth-db`, если он ещё не запущен):
+- **Backend:** Go 1.24/1.25, [golang-migrate](https://github.com/golang-migrate/migrate)
+- **Frontend:** React 19, Vite, Bun, Biome
+- **БД:** PostgreSQL 16 (auth), SQLite (nexus, файл на volume)
+- **Инфраструктура:** Docker Compose, nginx (gateway), Loki/Promtail/Prometheus/Grafana
+- **Dev-режим:** hot-reload через [air](https://github.com/air-verse/air) (Go) и Vite dev server (frontend)
+
+## Быстрый старт (запуск в контейнерах)
+
+Для разработки — `docker-compose-dev.yml` (hot-reload через air/Vite, все конфиги смонтированы volume'ами). Для продакшна — отдельный `docker-compose-prod.yml`, см. [раздел «Продакшн»](#продакшн).
+
+### 1. Подготовить окружение
 
 ```bash
+cp .env.example .env
+```
+
+Обязательно замените `JWT_SECRET` на случайную строку от 32 символов — без неё `auth-service` не запустится (`JWT_SECRET is required`).
+
+### 2. Поднять весь стек
+
+```bash
+docker compose -f docker-compose-dev.yml up -d --build
+```
+
+Что при этом происходит:
+
+1. Стартует `auth-db` (Postgres), ждём `service_healthy`.
+2. `auth-migrate` и `nexus-migrate` разово применяют миграции и завершаются (`service_completed_successfully`).
+3. Стартуют `auth-service` и `nexus-service` (только после успешных миграций), проходят healthcheck.
+4. Стартует `nexus-service-frontend` (Vite dev server).
+5. Стартует `gateway` (nginx) — публикует всё на `http://localhost`.
+6. Параллельно поднимается стек наблюдаемости: `loki`, `promtail`, `prometheus`, `grafana`.
+
+### 3. Проверить, что всё работает
+
+```bash
+curl http://localhost/health          # gateway
+curl http://localhost/auth/health     # auth-service через gateway
+curl http://localhost/nexus/health    # nexus-service через gateway
+```
+
+Frontend — [http://localhost](http://localhost), Grafana — [http://localhost:3000](http://localhost:3000) (логин/пароль из `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD`, по умолчанию `admin`/`admin`), Prometheus — [http://localhost:9090](http://localhost:9090).
+
+### 4. Логи и остановка
+
+```bash
+docker compose -f docker-compose-dev.yml logs -f auth-service nexus-service
+
+# остановить, сохранив данные (БД, кэши):
+docker compose -f docker-compose-dev.yml down
+
+# остановить и удалить все volume (полный сброс, включая БД):
+docker compose -f docker-compose-dev.yml down -v
+```
+
+## Продакшн
+
+`docker-compose-prod.yml` — отдельный оркестратор для прод-окружения. Отличия от dev-стека:
+
+- `auth-service`, `nexus-service`, `nexus-service-frontend` собираются из `Dockerfile.prod` (статические бинарники/статическая сборка, без bind-mount исходников и без air/Vite dev server).
+- `gateway` слушает `80` и `443`, сам порт `80` отдаёт только ACME-challenge и 301-редирект на `https`; вся остальная маршрутизация (auth/nexus/frontend, rate-limit, блокировка служебных путей) — как в dev, но поверх TLS.
+- TLS-сертификат выпускает и продлевает `certbot` (Let's Encrypt, HTTP-01/webroot).
+- `auth-db` не публикует `5432` наружу — доступ только из docker-сети.
+- `prometheus`/`grafana` публикуются на `127.0.0.1` (заходить через SSH-туннель, например `ssh -L 3000:localhost:3000 user@host`), т.к. своей авторизации перед ними в этом стеке нет.
+
+### Предварительные условия
+
+- Сервер с публичным IP, порты `80` и `443` открыты.
+- DNS A/AAAA-запись домена указывает на этот сервер.
+
+### 1. Подготовить окружение
+
+```bash
+cp .env.prod.example .env.prod
+```
+
+Заполните `.env.prod` реальными значениями — обязательны `DOMAIN`, `CERTBOT_EMAIL`, `JWT_SECRET`, `DB_PASSWORD`, `COOKIE_DOMAIN`, `GRAFANA_ADMIN_PASSWORD` (все `${VAR:?...}` в `docker-compose-prod.yml` без значения оборвут запуск с понятной ошибкой). Секреты генерируйте, например, через `openssl rand -base64 32`.
+
+### 2. Поднять стек
+
+```bash
+docker compose -f docker-compose-prod.yml --env-file .env.prod up -d --build
+```
+
+Порядок запуска — как в dev (миграции → сервисы → gateway), плюс перед gateway разово отрабатывает `cert-init`: если в volume `certbot_conf` ещё нет сертификата для `DOMAIN`, генерируется временный самоподписанный (на 1 день) — только чтобы nginx смог поднять TLS-порт. Одновременно с gateway стартует `certbot` и в течение примерно минуты получает настоящий сертификат Let's Encrypt через `/.well-known/acme-challenge/` (gateway отдаёт этот путь на 80-м порту всегда, даже редиректя остальной трафик на https).
+
+### 3. Подхватить настоящий сертификат
+
+nginx читает сертификат один раз при старте и не следит за его изменением на диске, поэтому после первого успешного выпуска (проверьте `docker compose -f docker-compose-prod.yml logs certbot`) один раз перезапустите gateway:
+
+```bash
+docker compose -f docker-compose-prod.yml --env-file .env.prod restart gateway
+```
+
+### 4. Продление сертификата
+
+Встроенный цикл в `certbot` (см. [docker/certbot/entrypoint.sh](docker/certbot/entrypoint.sh)) сам проверяет сертификат каждые 12 часов и продлевает, когда до истечения остаётся <30 дней — но, как и при первом выпуске, gateway нужно попросить перечитать файл сертификата. Проще всего добавить на хосте cron-задачу (раз в неделю более чем достаточно):
+
+```cron
+0 4 * * 1 docker compose -f /path/to/nexus/docker-compose-prod.yml exec -T gateway nginx -s reload
+```
+
+### 5. Логи и остановка
+
+Аналогично dev, с `-f docker-compose-prod.yml --env-file .env.prod`:
+
+```bash
+docker compose -f docker-compose-prod.yml --env-file .env.prod logs -f gateway auth-service nexus-service
+
+# обновить образы после изменения кода и перезапустить с них:
+docker compose -f docker-compose-prod.yml --env-file .env.prod up -d --build
+
+docker compose -f docker-compose-prod.yml --env-file .env.prod down
+```
+
+## Миграции отдельно от сервисов
+
+Миграции — самостоятельные сервисы в compose (`auth-migrate`, `nexus-migrate`), а не часть entrypoint приложения. Это позволяет запускать/откатывать их независимо от `auth-service` и `nexus-service`.
+
+### auth-service (PostgreSQL, golang-migrate)
+
+Бинарник `auth-migrate` умеет `up`, `down` (на один шаг назад) и `version`.
+
+```bash
+# применить все миграции (то же самое, что делает `docker compose up`)
 docker compose -f docker-compose-dev.yml run --rm auth-migrate up
-docker compose -f docker-compose-dev.yml run --rm auth-migrate down     # откатить последнюю
-docker compose -f docker-compose-dev.yml run --rm auth-migrate version  # текущая версия
+
+# откатить последнюю миграцию
+docker compose -f docker-compose-dev.yml run --rm auth-migrate down
+
+# показать текущую версию схемы
+docker compose -f docker-compose-dev.yml run --rm auth-migrate version
 ```
 
-**Локально (без Docker)**, из `services/auth-service`:
+SQL-файлы миграций лежат в [services/auth-service/cmd/migrate/migrations](services/auth-service/cmd/migrate/migrations) (парные `*.up.sql`/`*.down.sql`, вшиты в бинарник через `go:embed`).
+
+Локально без Docker (нужен доступ к Postgres из `.env`):
 
 ```bash
 cd services/auth-service
-cp .env.example .env   # если ещё не создан
-
-go run ./cmd/migrate up
-go run ./cmd/migrate down
-go run ./cmd/migrate version
+go run ./cmd/migrate -dsn="pgx5://postgres:postgres@localhost:5432/auth-db?sslmode=disable" up
 ```
 
-DSN берётся из `.env` автоматически (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`). Переопределить можно флагом:
+### nexus-service (SQLite, golang-migrate)
 
-```bash
-go run ./cmd/migrate -dsn "pgx5://user:pass@host:5432/db?sslmode=disable" up
-```
-
-SQL-файлы миграций лежат в `services/auth-service/cmd/migrate/migrations/`.
-
-### nexus-service (SQLite)
-
-Раннер (`services/nexus-service/cmd/migrate`) умеет только накатывать миграции вперёд (`m.Up()`), команды `down`/`version` не реализованы.
-
-**Через Docker Compose** (пишет в volume `nexus_data`, тот же файл использует `nexus-service`):
+Бинарник `nexus-migrate` на данный момент поддерживает только применение миграций (`up`); отдельных команд `down`/`version` в CLI нет. БД — файл `nexus.sqlite` на именованном volume `nexus_data`.
 
 ```bash
 docker compose -f docker-compose-dev.yml run --rm nexus-migrate
 ```
 
-**Локально (без Docker)**, из `services/nexus-service`:
+SQL-файлы — в [services/nexus-service/cmd/migrate/migrations](services/nexus-service/cmd/migrate/migrations).
+
+Локально без Docker:
 
 ```bash
 cd services/nexus-service
-go run ./cmd/migrate -dsn ./nexus.sqlite
+go run ./cmd/migrate -dsn=./nexus.sqlite
 ```
 
-Флаг `-dsn` — путь к файлу SQLite (по умолчанию `./nexus.sqlite`). SQL-файлы миграций лежат в `services/nexus-service/cmd/migrate/migrations/`.
+### Как это связано с автозапуском
 
-## Локальный запуск отдельного сервиса без Docker
+В `docker-compose-dev.yml` у `auth-service`/`nexus-service` выставлено `depends_on: ... condition: service_completed_successfully` на соответствующий `*-migrate`. Поэтому `docker compose up` без параметров тоже прогоняет миграции — команды выше нужны, когда требуется применить/откатить их **без** параллельного (пере)запуска самих сервисов, например перед деплоем новой версии схемы.
 
-### auth-service
-
-```bash
-cd services/auth-service
-docker compose -f ../../docker-compose-dev.yml up auth-db -d   # только БД
-go run ./cmd/migrate up                                        # миграции
-go run ./cmd/auth-service                                      # сам сервис
-```
-
-### nexus-service
+В проде — то же самое, с `-f docker-compose-prod.yml --env-file .env.prod` вместо dev-файла:
 
 ```bash
-cd services/nexus-service
-go run ./cmd/migrate -dsn ./nexus.sqlite   # миграции (создаст/обновит nexus.sqlite)
-go run ./cmd/nexus-service                 # сам сервис
-```
-
-### nexus-service-frontend
-
-```bash
-cd services/nexus-service-frontend
-bun install
-bun run dev
+docker compose -f docker-compose-prod.yml --env-file .env.prod run --rm auth-migrate up
+docker compose -f docker-compose-prod.yml --env-file .env.prod run --rm nexus-migrate
 ```
 
 ## Переменные окружения
 
-- `.env` в корне — переменные для `docker-compose-dev.yml` (общие для gateway/auth/nexus/observability), см. `.env.example`.
-- `services/auth-service/.env` — для локального запуска `auth-service` без Docker, см. `services/auth-service/.env.example`.
-- `services/nexus-service/.env` — для локального запуска `nexus-service` без Docker (использует `DSN`), см. `services/nexus-service/.env.example`.
+Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod.example). Ключевые переменные:
+
+| Переменная | Назначение |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | подключение `auth-service`/`auth-migrate` к Postgres |
+| `JWT_SECRET` | обязателен, ≥32 символов, подпись access/refresh токенов |
+| `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL` | время жизни токенов |
+| `COOKIE_SECURE`, `COOKIE_DOMAIN`, `COOKIE_PATH_PREFIX` | параметры cookie с токенами (для локальной разработки по http — `COOKIE_SECURE=false`; в проде всегда `true`, задаётся compose-файлом напрямую) |
+| `AUTH_SERVICE_NAME`, `AUTH_SERVICE_PORT`, `NEXUS_SERVICE_NAME`, `SERVICE_ENV` | имя/порт/окружение сервисов |
+| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | доступ в Grafana (в dev есть дефолты `admin`/`admin`, в проде обязательны) |
+| `DOMAIN` | только прод: домен для TLS-сертификата и `server_name` gateway |
+| `CERTBOT_EMAIL` | только прод: контактный email для Let's Encrypt |
+
+## Наблюдаемость (логи и метрики)
+
+- `gateway` пишет access-лог в JSON (`json_combined`) со сквозным `X-Request-ID`, что позволяет связать один запрос в логах gateway и сервисов.
+- `promtail` читает логи Docker-контейнеров и отправляет в `loki`.
+- `prometheus` собирает метрики по конфигу [docker/prometheus/prometheus.yml](docker/prometheus/prometheus.yml).
+- `grafana` — единая точка просмотра логов (Loki) и метрик (Prometheus), datasource'ы и дашборды провижинятся из [docker/grafana/provisioning](docker/grafana/provisioning).
+
+## Структура репозитория
+
+```
+.
+├── docker-compose-dev.yml       # dev-оркестратор (hot-reload)
+├── docker-compose-prod.yml      # прод-оркестратор (TLS, без hot-reload)
+├── .env.example / .env.prod.example
+├── docker/
+│   ├── nginx/
+│   │   ├── nginx.conf            # главный конфиг gateway (dev)
+│   │   ├── nginx.prod.conf       # главный конфиг gateway (прод)
+│   │   ├── templates/            # *.template — рендерятся envsubst'ом (${DOMAIN})
+│   │   └── includes/             # общие include-фрагменты (proxy_headers.conf)
+│   ├── auth-service/             # Dockerfile.dev / Dockerfile.prod
+│   ├── nexus-service/            # Dockerfile.dev / Dockerfile.prod
+│   ├── nexus-service-frontend/   # Dockerfile.dev / Dockerfile.prod
+│   ├── loki/ prometheus/ promtail/
+│   └── certbot/                  # выпуск/продление TLS-сертификата (прод)
+├── services/
+│   ├── auth-service/              # Go, cmd/auth-service + cmd/migrate
+│   ├── nexus-service/              # Go, cmd/nexus-service + cmd/migrate
+│   └── nexus-service-frontend/     # React + Vite, nginx.conf — для прод-образа (Dockerfile.prod)
+└── docs/                          # форматы импорта данных
+```
+
+Документация по каждому сервису — в его собственном каталоге `docs/` (например, [services/nexus-service/docs/api.md](services/nexus-service/docs/api.md), [services/nexus-service/docs/domain.md](services/nexus-service/docs/domain.md)).

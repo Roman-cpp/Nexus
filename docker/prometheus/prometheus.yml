@@ -11,7 +11,7 @@ scrape_configs:
   # - job_name: auth-service
   #   static_configs:
   #     - targets: ["auth-service:8081"]
-  #
-  # - job_name: nexus-service
-  #   static_configs:
-  #     - targets: ["nexus-service:8080"]
+
+  - job_name: nexus-service
+    static_configs:
+      - targets: ["nexus-service:8080"]

@@ -42,6 +42,8 @@ services:
       context: ./services/auth-service
       dockerfile: ../../docker/auth-service/Dockerfile.dev
     restart: unless-stopped
+    expose:
+      - "8080"
     volumes:
       - ./services/auth-service:/app
       - go_mod_cache:/go/pkg/mod
@@ -94,6 +96,8 @@ services:
       context: ./services/nexus-service
       dockerfile: ../../docker/nexus-service/Dockerfile.dev
     restart: unless-stopped
+    expose:
+      - "8080"
     depends_on:
       nexus-migrate:
         condition: service_completed_successfully
