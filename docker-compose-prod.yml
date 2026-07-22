@@ -164,6 +164,8 @@ services:
     build:
       context: ./services/nexus-service-frontend
       dockerfile: ../../docker/nexus-service-frontend/Dockerfile.prod
+      additional_contexts:
+        docker-assets: ./docker/nexus-service-frontend
     restart: unless-stopped
     expose:
       - "80"
