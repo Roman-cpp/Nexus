@@ -7,5 +7,10 @@ RUN bun install --frozen-lockfile
 
 EXPOSE 80
 
+# /app/node_modules — анонимный volume (см. docker-compose-dev.yml): он переживает
+# пересборку образа, поэтому слой с `bun install` выше сам по себе новые зависимости
+# в контейнер не доставит. Доустанавливаем на старте — если lock не менялся, bun
+# отрабатывает почти мгновенно.
+#
 # порт 80, чтобы gateway (nginx.conf: upstream nexus-service-frontend:80) не менять между dev и prod
-CMD ["bun", "run", "dev", "--", "--host", "0.0.0.0", "--port", "80"]
+CMD ["sh", "-c", "bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0 --port 80"]
