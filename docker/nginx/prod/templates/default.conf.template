@@ -1,0 +1,72 @@
+# server{} блоки ПРОДА. Рендерится entrypoint'ом образа nginx (envsubst)
+# в /etc/nginx/conf.d/gateway.conf.
+# Подставляется только ${DOMAIN} — остальные "$..." являются встроенными
+# переменными nginx и не тронуты, т.к. одноимённых env-переменных в контейнере нет.
+#
+# Файлы includes/ envsubst не трогает: они монтируются как есть, и ${DOMAIN}
+# внутри них использовать нельзя.
+
+# ---------- HTTP: ACME-challenge + редирект на HTTPS ----------
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    # сюда стучится certbot (webroot-метод) при выпуске/продлении сертификата
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location = /health {
+        default_type application/json;
+        return 200 '{"status":"ok","service":"gateway"}';
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ---------- HTTPS ----------
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMAIN};
+
+    ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 10m;
+
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+
+    error_page 429 = @rate_limited;
+
+    location = /health {
+        default_type application/json;
+        return 200 '{"status":"ok","service":"gateway"}';
+    }
+
+    # ВАЖНО: порядок include'ов = порядок объявления regex-локаций, менять
+    # его нельзя — блокировки служебных путей идут первыми, а публичные
+    # ссылки на файлы внутри nexus-service.conf стоят раньше общего
+    # auth_request-блока.
+    include includes/locations/blocked.conf;
+    include includes/locations/auth-service.conf;
+    include includes/locations/auth-validate.conf;
+    include includes/locations/nexus-service.conf;
+    # chat-service на прод пока не едет — заглушка с 404 вместо проксирования
+    include includes/locations/chat-unavailable.conf;
+    include includes/locations/errors.conf;
+
+    # ---------- NEXUS FRONTEND ----------
+    # на проде это статическая сборка за nginx: ws-апгрейд и длинные таймауты,
+    # как в dev под Vite HMR, тут не нужны
+    location / {
+        set $upstream http://nexus-service-frontend:80;
+        proxy_pass $upstream;
+        include includes/proxy_headers.conf;
+    }
+}

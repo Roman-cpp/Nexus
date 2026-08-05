@@ -248,10 +248,12 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 ├── .env.example / .env.prod.example
 ├── docker/
 │   ├── nginx/
-│   │   ├── nginx.conf            # главный конфиг gateway (dev)
-│   │   ├── nginx.prod.conf       # главный конфиг gateway (прод)
-│   │   ├── templates/            # *.template — рендерятся envsubst'ом (${DOMAIN})
-│   │   └── includes/             # общие include-фрагменты (proxy_headers.conf)
+│   │   ├── dev/nginx.conf        # gateway для dev: HTTP:80, server{} внутри
+│   │   ├── prod/nginx.conf       # gateway для прода: server{} — из шаблонов
+│   │   ├── prod/templates/       # *.template — рендерятся envsubst'ом (${DOMAIN})
+│   │   └── includes/             # общее для обоих окружений
+│   │       ├── proxy_headers*.conf   # наборы заголовков для проксирования
+│   │       └── locations/            # маршруты сервисов, подключаются в server{}
 │   ├── auth-service/             # Dockerfile.dev / Dockerfile.prod
 │   ├── nexus-service/            # Dockerfile.dev / Dockerfile.prod
 │   ├── nexus-service-frontend/   # Dockerfile.dev / Dockerfile.prod

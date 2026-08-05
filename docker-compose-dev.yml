@@ -7,12 +7,14 @@ services:
     ports:
       - "80:80"
     volumes:
-      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/dev/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./docker/nginx/includes:/etc/nginx/includes:ro
     depends_on:
       auth-service:
         condition: service_healthy
       nexus-service:
+        condition: service_healthy
+      chat-service:
         condition: service_healthy
       nexus-service-frontend:
         condition: service_started
@@ -115,6 +117,46 @@ services:
       retries: 5
       start_period: 120s # первая CGO-сборка (sqlite) в air небыстрая
 
+  # ── Chat Migrations ──────────────────────────────────────────────────────────
+  chat-migrate:
+    build:
+      context: ./services/chat-service
+      dockerfile: ../../docker/chat-service/Dockerfile.prod
+    entrypoint: ["/app/chat-migrate", "-dsn=/data/chat.sqlite"]
+    restart: on-failure
+    environment:
+      SERVICE_NAME: ${CHAT_SERVICE_NAME}
+      SERVICE_ENV: ${SERVICE_ENV}
+      DSN: /data/chat.sqlite
+    volumes:
+      - chat_data:/data
+
+  # ── Chat Service (hot-reload через air) ──────────────────────────────────────
+  chat-service:
+    build:
+      context: ./services/chat-service
+      dockerfile: ../../docker/chat-service/Dockerfile.dev
+    restart: unless-stopped
+    expose:
+      - "8080"
+    depends_on:
+      chat-migrate:
+        condition: service_completed_successfully
+    environment:
+      DSN: /data/chat.sqlite
+      STORAGE_DIR: /data/uploads
+    volumes:
+      - ./services/chat-service:/app
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+      - chat_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s # первая CGO-сборка (sqlite) в air небыстрая
+
   # ── Nexus Frontend (hot-reload через vite dev server) ──────────────────────────
   nexus-service-frontend:
     build:
@@ -195,6 +237,7 @@ services:
 volumes:
   auth_db_data:
   nexus_data:
+  chat_data:
   go_mod_cache:
   go_build_cache:
   loki_data:
