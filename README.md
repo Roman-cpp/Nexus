@@ -36,13 +36,22 @@
 |---|---|---|
 | `gateway` | единая точка входа, проксирование `/api/auth/**` и `/api/nexus/**`, авторизация запросов к nexus через `auth_request`, rate-limit, JSON-логи | nginx |
 | `auth-service` | регистрация/логин, JWT (access + refresh в cookie), пользователи | Go, PostgreSQL |
-| `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги | Go, SQLite (CGO) |
+| `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги, задачи, заметки с публичными ссылками (notes) | Go, SQLite (CGO) |
 | `nexus-service-frontend` | UI поверх nexus-service API | React 19, Vite, TypeScript, Zustand, TanStack Query |
 | `loki` + `promtail` | сбор и хранение логов контейнеров | Grafana Loki |
 | `prometheus` | сбор метрик | Prometheus |
 | `grafana` | дашборды логов и метрик | Grafana |
 
 Публично из всех бэкендов открыт только `gateway` (порт 80) — `auth-service` и `nexus-service` доступны только внутри Docker-сети (`expose`, без `ports`). Доступ к `nexus-service` через gateway требует валидной сессии: nginx делает internal-подзапрос `/_auth_validate` в `auth-service` перед проксированием.
+
+Исключения из этого правила — ровно два, оба про шаринг по токену, и оба объявлены в `docker/nginx/includes/locations/nexus-service.conf` **выше** общего `auth_request`-блока (regex-локации матчатся в порядке объявления):
+
+| Путь | Что отдаёт | Ограничение |
+|---|---|---|
+| `/api/nexus/v1/files/{dl,preview}/{token}` | файл по публичной ссылке | — |
+| `/api/nexus/v1/public/notes/{token}` | заметку по публичной ссылке | `limit_req` 30r/m по IP |
+
+Обеим локациям gateway затирает `X-User-Id` и `X-User-Roles`, чтобы клиент не подсунул свои. Ссылка на заметку, которая уходит наружу, ведёт на страницу фронта `/n/{token}` — она объявлена вне ветки роутера с `authLoader`, поэтому аккаунт получателю не нужен. Подробности — в [docs/note-sharing-plan.md](docs/note-sharing-plan.md).
 
 ## Стек
 
