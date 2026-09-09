@@ -256,7 +256,7 @@ services:
   # TCP 7881 (fallback), иначе звонки не будут устанавливаться — docker-compose
   # сам порты в файрволе не открывает. См. .env.prod.example.
   livekit:
-    image: livekit/livekit-server:v1.8
+    image: livekit/livekit-server:v1.13.6
     restart: unless-stopped
     network_mode: host
     environment:

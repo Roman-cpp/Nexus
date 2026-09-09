@@ -257,7 +257,7 @@ services:
   # Linux-хосте; на Docker Desktop (Mac/Windows) network_mode: host не
   # поддерживается — это ограничение только dev-стенда.
   livekit:
-    image: livekit/livekit-server:v1.8
+    image: livekit/livekit-server:v1.13.6
     restart: unless-stopped
     network_mode: host
     environment:
