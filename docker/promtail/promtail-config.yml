@@ -14,10 +14,21 @@ scrape_configs:
       - host: unix:///var/run/docker.sock
         refresh_interval: 5s
     relabel_configs:
-      # Docker label-фильтр с несколькими значениями одного ключа работает как AND,
-      # а не OR, поэтому отбор auth-service/nexus-service делаем через relabel keep
+      # docker_sd видит ВСЕ контейнеры хоста, а не только этого проекта — на
+      # машине с несколькими compose-проектами сервис с таким же именем
+      # (например, auth-service в другом проекте) иначе подмешается под тем же
+      # лейблом service. Поэтому сначала фильтр по имени compose-проекта
+      # (dev — nexus-local, prod — nexus-prod, см. `name:` в docker-compose-*.yml).
+      - source_labels: ["__meta_docker_container_label_com_docker_compose_project"]
+        regex: "nexus-local|nexus-prod"
+        action: keep
+      # И только потом — по сервисам внутри проекта. Docker label-фильтр с
+      # несколькими значениями одного ключа работает как AND, а не OR, поэтому
+      # отбор делаем через relabel keep. Инфраструктурные контейнеры
+      # (db/minio/prometheus/grafana/loki/promtail сам себя/certbot/
+      # node-exporter/livekit) сюда осознанно не включены — только код проекта.
       - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
-        regex: "auth-service|nexus-service"
+        regex: "auth-service|nexus-service|chat-service|voice-rooms-service|nexus-service-frontend|gateway"
         action: keep
       - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
         target_label: service
