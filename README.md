@@ -142,9 +142,8 @@ cp "$(mkcert -CAROOT)/rootCA.pem" .
 - `auth-service`, `nexus-service`, `nexus-service-frontend` собираются из `Dockerfile.prod` (статические бинарники/статическая сборка, без bind-mount исходников и без air/Vite dev server).
 - `gateway` слушает `80` и `443`, сам порт `80` отдаёт только ACME-challenge и 301-редирект на `https`; вся остальная маршрутизация (auth/nexus/frontend, rate-limit, блокировка служебных путей) — как в dev, но поверх TLS.
 - TLS-сертификат выпускает и продлевает `certbot` (Let's Encrypt, HTTP-01/webroot).
-- `db` не публикует `5432` наружу — доступ только из docker-сети.
-- `prometheus`/`grafana` публикуются на `127.0.0.1` (заходить через SSH-туннель, например `ssh -L 3000:localhost:3000 user@host`), т.к. своей авторизации перед ними в этом стеке нет.
-- `minio` — S3 API не публикуется вообще (как `db`, доступ только из docker-сети — его читает лишь `nexus-service`), консоль тоже только на `127.0.0.1` через SSH-туннель.
+- `db`, `prometheus`/`grafana` публикуются только на `127.0.0.1` (заходить через SSH-туннель, например `ssh -L 5432:localhost:5432 user@host` для Postgres или `ssh -L 3000:localhost:3000 user@host` для Grafana), т.к. своей авторизации перед ними в этом стеке нет.
+- `minio` — S3 API не публикуется вообще (доступ только из docker-сети — его читает лишь `nexus-service`), консоль тоже только на `127.0.0.1` через SSH-туннель.
 
 ### Предварительные условия
 
@@ -262,7 +261,7 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 
 | Переменная | Назначение |
 |---|---|
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | подключение к общему Postgres-контейнеру `db` (в dev `DB_PORT` — ещё и порт на хосте; в проде порт наружу не публикуется) |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | подключение к общему Postgres-контейнеру `db` (`DB_PORT` — ещё и порт на хосте; в dev публикуется наружу, в проде — только на `127.0.0.1`, через SSH-туннель) |
 | `AUTH_DB_NAME` | база auth-service внутри `db` |
 | `NEXUS_DB_NAME`, `CHAT_DB_NAME`, `VOICE_ROOMS_DB_NAME` | имена баз внутри `db` для остальных сервисов (`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME` — только dev, в проде эти сервисы не заведены) |
 | `JWT_SECRET` | обязателен, ≥32 символов, подпись access/refresh токенов |

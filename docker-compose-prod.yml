@@ -272,7 +272,11 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
-    # порт наружу не публикуем — доступ только из docker-сети
+    # порт публикуется только на 127.0.0.1 хоста (как prometheus/grafana/minio
+    # console) — для просмотра прод-данных заходить через SSH-туннель, например
+    # `ssh -L 5432:localhost:5432 user@host`, и любым psql-клиентом.
+    ports:
+      - "127.0.0.1:${DB_PORT}:5432"
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
