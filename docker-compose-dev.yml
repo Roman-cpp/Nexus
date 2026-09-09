@@ -46,7 +46,7 @@ services:
       DB_PORT: ${DB_PORT}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME}
+      DB_NAME: ${AUTH_DB_NAME}
  
   # ── Auth Service (hot-reload через air) ──────────────────────────────────────
   auth-service:
@@ -73,7 +73,7 @@ services:
       DB_PORT: ${DB_PORT}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME}
+      DB_NAME: ${AUTH_DB_NAME}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL}
@@ -292,7 +292,7 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       # POSTGRES_DB намеренно не задан — базы создаёт init-скрипт ниже
-      POSTGRES_MULTIPLE_DATABASES: ${DB_NAME},${NEXUS_DB_NAME:-nexus},${CHAT_DB_NAME:-chat},${VOICE_ROOMS_DB_NAME:-voice_rooms}
+      POSTGRES_MULTIPLE_DATABASES: ${AUTH_DB_NAME},${NEXUS_DB_NAME:-nexus},${CHAT_DB_NAME:-chat},${VOICE_ROOMS_DB_NAME:-voice_rooms}
     volumes:
       - ./docker/postgres/create-multiple-databases.sh:/docker-entrypoint-initdb.d/create-multiple-databases.sh:ro
       - db_data:/var/lib/postgresql/data
@@ -346,6 +346,24 @@ services:
     depends_on:
       - loki
 
+  # ── Node Exporter (метрики хоста: CPU/RAM/диск) ──────────────────────────────
+  # /proc, /sys и / хоста монтируются read-only внутрь контейнера, чтобы
+  # экспортер мог отдавать метрики самого хоста, а не контейнера.
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
+    expose:
+      - "9100"
+
   # ── Prometheus (метрики) ─────────────────────────────────────────────────────
   prometheus:
     image: prom/prometheus:v3.2.1
@@ -355,6 +373,8 @@ services:
     volumes:
       - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
+    depends_on:
+      - node-exporter
 
   # ── Grafana (дашборды: логи + метрики) ───────────────────────────────────────
   grafana:
@@ -371,6 +391,7 @@ services:
     depends_on:
       - loki
       - prometheus
+      - node-exporter
 
 volumes:
   db_data:

@@ -60,12 +60,18 @@ services:
       - ./docker/nginx/includes:/etc/nginx/includes:ro
       - certbot_conf:/etc/letsencrypt:ro
       - certbot_www:/var/www/certbot:ro
+    # LiveKit поднят с network_mode: host (см. сервис livekit) — прокси
+    # /livekit обращается к нему через host.docker.internal, как в dev
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       cert-init:
         condition: service_completed_successfully
       auth-service:
         condition: service_healthy
       nexus-service:
+        condition: service_healthy
+      voice-rooms-service:
         condition: service_healthy
       nexus-service-frontend:
         condition: service_started
@@ -87,7 +93,7 @@ services:
       DB_PORT: ${DB_PORT}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME}
+      DB_NAME: ${AUTH_DB_NAME}
 
   # ── Auth Service ───────────────────────────────────────────────────────────────
   auth-service:
@@ -110,7 +116,7 @@ services:
       DB_PORT: ${DB_PORT}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME}
+      DB_NAME: ${AUTH_DB_NAME}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL}
@@ -188,11 +194,81 @@ services:
     expose:
       - "80"
 
-  # ── Postgres (общий для auth-service и nexus-service) ────────────────────────
+  # ── Voice Rooms Migrations ────────────────────────────────────────────────────
+  voice-rooms-migrate:
+    build:
+      context: ./services/voice-rooms-service
+      dockerfile: ../../docker/voice-rooms-service/Dockerfile.prod
+    entrypoint: ["/app/voice-rooms-migrate"]
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SERVICE_NAME: ${VOICE_ROOMS_SERVICE_NAME}
+      SERVICE_ENV: production
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${VOICE_ROOMS_DB_NAME}
+
+  # ── Voice Rooms Service ──────────────────────────────────────────────────────
+  voice-rooms-service:
+    build:
+      context: ./services/voice-rooms-service
+      dockerfile: ../../docker/voice-rooms-service/Dockerfile.prod
+    restart: unless-stopped
+    expose:
+      - "8080"
+    # LiveKit поднят с network_mode: host (см. сервис livekit ниже) — из
+    # bridge-сети docker к нему обращаемся через host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      voice-rooms-migrate:
+        condition: service_completed_successfully
+    environment:
+      SERVICE_NAME: ${VOICE_ROOMS_SERVICE_NAME}
+      SERVICE_ENV: production
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${VOICE_ROOMS_DB_NAME}
+      LIVEKIT_HOST: http://host.docker.internal:${LIVEKIT_PORT:-7880}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+      LIVEKIT_PUBLIC_WS_URL: wss://${DOMAIN}/livekit
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── LiveKit (self-hosted SFU для голосовых комнат) ────────────────────────────
+  # network_mode: host — нужен реальный UDP/ICE медиапоток без проброса тысяч
+  # портов через docker (см. docs/tz-voice-rooms.md, §8). Работает на
+  # Linux-хосте — стандартно для VPS с публичным IP.
+  #
+  # ВАЖНО: на сервере нужно открыть в файрволе UDP 50000-60000 (медиа) и
+  # TCP 7881 (fallback), иначе звонки не будут устанавливаться — docker-compose
+  # сам порты в файрволе не открывает. См. .env.prod.example.
+  livekit:
+    image: livekit/livekit-server:v1.8
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}"
+    volumes:
+      - ./docker/livekit/prod.yaml:/etc/livekit.yaml:ro
+    command: ["--config", "/etc/livekit.yaml"]
+
+  # ── Postgres (общий для auth/nexus/voice-rooms) ───────────────────────────────
   # Один контейнер, каждый сервис в своей базе — изоляция на уровне отдельных
   # баз (не схем), не пользователей; для self-hosted личного стенда этого
-  # достаточно. chat-service/voice-rooms-service в прод пока не заведены вовсе
-  # (см. dev-compose), поэтому баз здесь только две.
+  # достаточно. chat-service в прод пока не заведён (см. dev-compose).
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -201,7 +277,7 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       # POSTGRES_DB намеренно не задан — базы создаёт init-скрипт ниже
-      POSTGRES_MULTIPLE_DATABASES: ${DB_NAME},${NEXUS_DB_NAME}
+      POSTGRES_MULTIPLE_DATABASES: ${AUTH_DB_NAME},${NEXUS_DB_NAME},${VOICE_ROOMS_DB_NAME}
     volumes:
       - ./docker/postgres/create-multiple-databases.sh:/docker-entrypoint-initdb.d/create-multiple-databases.sh:ro
       - db_data:/var/lib/postgresql/data
@@ -237,6 +313,25 @@ services:
       timeout: 5s
       retries: 5
 
+  # ── Node Exporter (метрики хоста: CPU/RAM/диск) ──────────────────────────────
+  # /proc, /sys и / хоста монтируются read-only внутрь контейнера, чтобы
+  # экспортер мог отдавать метрики самого хоста, а не контейнера. Наружу не
+  # публикуется — доступ только из docker-сети (Prometheus).
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
+    expose:
+      - "9100"
+
   # ── Loki (хранилище логов) ────────────────────────────────────────────────────
   loki:
     image: grafana/loki:3.4.2
@@ -268,6 +363,8 @@ services:
     volumes:
       - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
+    depends_on:
+      - node-exporter
 
   # ── Grafana (дашборды: логи + метрики) ───────────────────────────────────────
   # порт тоже только на localhost хоста — заходить через SSH-туннель
@@ -285,6 +382,7 @@ services:
     depends_on:
       - loki
       - prometheus
+      - node-exporter
 
 volumes:
   db_data:

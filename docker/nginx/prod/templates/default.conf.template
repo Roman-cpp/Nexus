@@ -21,6 +21,19 @@ server {
         return 200 '{"status":"ok","service":"gateway"}';
     }
 
+    # LiveKit шлет вебхуки на http://localhost/... (network_mode: host, см.
+    # docker-compose-prod.yml и docker/livekit/prod.yaml) — обычный HTTP-клиент
+    # без follow-redirect, поэтому 301 на https здесь сломает вебхуки. Внешним
+    # клиентам этот путь все равно не нужен напрямую — они ходят через 443.
+    location = /api/voice-rooms/v1/webhooks/livekit {
+        set $upstream http://voice-rooms-service:8080;
+        rewrite ^/api/voice-rooms(/v1/.*)$ /api$1 break;
+        proxy_pass $upstream;
+        include includes/proxy_headers.conf;
+        proxy_set_header X-User-Id "";
+        proxy_set_header X-User-Roles "";
+    }
+
     location / {
         return 301 https://$host$request_uri;
     }
@@ -59,6 +72,7 @@ server {
     include includes/locations/nexus-service.conf;
     # chat-service на прод пока не едет — заглушка с 404 вместо проксирования
     include includes/locations/chat-unavailable.conf;
+    include includes/locations/voice-rooms-service.conf;
     include includes/locations/errors.conf;
 
     # ---------- NEXUS FRONTEND ----------

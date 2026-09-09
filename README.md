@@ -263,7 +263,7 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 | Переменная | Назначение |
 |---|---|
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | подключение к общему Postgres-контейнеру `db` (в dev `DB_PORT` — ещё и порт на хосте; в проде порт наружу не публикуется) |
-| `DB_NAME` | база auth-service внутри `db` |
+| `AUTH_DB_NAME` | база auth-service внутри `db` |
 | `NEXUS_DB_NAME`, `CHAT_DB_NAME`, `VOICE_ROOMS_DB_NAME` | имена баз внутри `db` для остальных сервисов (`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME` — только dev, в проде эти сервисы не заведены) |
 | `JWT_SECRET` | обязателен, ≥32 символов, подпись access/refresh токенов |
 | `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL` | время жизни токенов |

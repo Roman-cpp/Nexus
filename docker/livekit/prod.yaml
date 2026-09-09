@@ -1,0 +1,28 @@
+# Конфиг LiveKit для прод-стенда (docker-compose-prod.yml, сервис livekit).
+# Как и в dev.yaml, ключи (keys/LIVEKIT_KEYS) сюда НЕ идут — передаются через
+# переменную окружения LIVEKIT_KEYS контейнера (см. docker-compose-prod.yml).
+#
+# ВАЖНО: webhook.api_key ниже должен буквально совпадать с LIVEKIT_API_KEY из
+# .env.prod — см. .env.prod.example. Если меняете один, меняйте и второй,
+# иначе LiveKit подпишет вебхук ключом, для которого у voice-rooms-service
+# нет секрета, и подпись не пройдет проверку (internal/livekit.Client.VerifyWebhook).
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  # true (в отличие от dev): LiveKit публикует ICE-кандидатом реальный внешний
+  # IP сервера (определяется через STUN). В dev это было отключено из-за
+  # NAT-hairpin в домашней wifi-сети — на VPS с публичным IP такой проблемы
+  # нет, клиенты приходят из интернета, а не из той же локальной сети.
+  use_external_ip: true
+room:
+  empty_timeout: 300
+  max_participants: 10
+  auto_create: true
+webhook:
+  api_key: voice-rooms
+  urls:
+    # network_mode: host — localhost означает сам хост, где gateway
+    # публикует 80/443 (см. docker-compose-prod.yml)
+    - http://localhost/api/voice-rooms/v1/webhooks/livekit
