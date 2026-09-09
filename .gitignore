@@ -1,2 +1,6 @@
 .env
 .env.prod
+
+# mkcert dev-сертификаты для LAN-доступа (docker/nginx/dev/nginx.conf) —
+# генерируются локально на каждой машине, приватный ключ не коммитим.
+docker/nginx/certs/

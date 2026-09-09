@@ -1,0 +1,40 @@
+# Конфиг LiveKit для dev-стенда (docker-compose-dev.yml, сервис livekit).
+# Ключи (keys/LIVEKIT_KEYS) сюда НЕ идут — LiveKit не подставляет переменные
+# окружения внутрь YAML, поэтому они передаются отдельно через переменную
+# окружения LIVEKIT_KEYS контейнера (см. docker-compose-dev.yml).
+#
+# ВАЖНО: webhook.api_key ниже должен буквально совпадать с LIVEKIT_API_KEY из
+# .env — иначе LiveKit подпишет исходящий вебхук ключом, для которого у
+# voice-rooms-service нет секрета, и подпись не пройдет проверку
+# (internal/livekit.Client.VerifyWebhook).
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  # false для dev: с true LiveKit публикует ICE-кандидатом внешний (публичный,
+  # через STUN) IP хоста вместо локального LAN-адреса — два устройства в одной
+  # wifi-сети гоняют медиапоток через роутер наружу в интернет и обратно
+  # (NAT hairpin), а не напрямую по LAN. Многие роутеры такую петлю держат
+  # плохо/нестабильно — отсюда задержки, артефакты и разрывы. В проде (клиенты
+  # приходят реально из интернета, без TURN, см. scope.md) обратно на true.
+  use_external_ip: false
+  # network_mode: host (см. docker-compose-dev.yml) — LiveKit видит ВСЕ
+  # интерфейсы хоста, включая docker-бриджи остальных compose-стеков на этой
+  # машине (br-*, docker0, veth*). Без ограничения он предлагает их ICE-кандидатами
+  # наравне с реальным wifi, и ICE время от времени переключается на
+  # недостижимый для гостя докер-бридж — короткие обрывы связи. wlan0 — реальный
+  # wifi-интерфейс хоста (см. `ip -o link show`); поменяется, если сеть сменится.
+  interfaces:
+    includes:
+      - wlan0
+room:
+  empty_timeout: 300
+  max_participants: 10
+  auto_create: true
+webhook:
+  api_key: devkey
+  urls:
+    # network_mode: host — localhost здесь означает сам хост; на нем слушает
+    # gateway (порт 80 опубликован в docker-compose-dev.yml)
+    - http://localhost/api/voice-rooms/v1/webhooks/livekit

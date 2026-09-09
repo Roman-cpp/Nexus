@@ -23,21 +23,24 @@
               ▼                  ▼                ▼
       ┌──────────────┐   ┌──────────────┐  ┌─────────────────┐
       │ auth-service  │   │ nexus-service │  │ nexus-frontend  │
-      │  Go + Postgres│   │ Go + SQLite   │  │ React + Vite    │
+      │  Go + Postgres│   │ Go + Postgres │  │ React + Vite    │
       └──────┬───────┘   └──────┬───────┘  └─────────────────┘
              │                  │
-        ┌────▼────┐        ┌────▼────┐
-        │ auth-db │        │  SQLite  │
-        │ Postgres│        │  volume  │
-        └─────────┘        └─────────┘
+             └────────┬─────────┘
+                  ┌────▼────┐
+                  │   db    │
+                  │ Postgres│
+                  └─────────┘
 ```
 
 | Сервис | Назначение | Технологии |
 |---|---|---|
 | `gateway` | единая точка входа, проксирование `/api/auth/**` и `/api/nexus/**`, авторизация запросов к nexus через `auth_request`, rate-limit, JSON-логи | nginx |
 | `auth-service` | регистрация/логин, JWT (access + refresh в cookie), пользователи | Go, PostgreSQL |
-| `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги, задачи, заметки с публичными ссылками (notes) | Go, SQLite (CGO) |
+| `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги, задачи, заметки с публичными ссылками (notes) | Go, PostgreSQL |
 | `nexus-service-frontend` | UI поверх nexus-service API | React 19, Vite, TypeScript, Zustand, TanStack Query |
+| `voice-rooms-service` | голосовые комнаты (2-10 участников): CRUD, вход/выход, серверный mute, вебхуки LiveKit — только dev, этап 1 ТЗ (см. [services/voice-rooms-service/docs/scope.md](services/voice-rooms-service/docs/scope.md)) | Go, PostgreSQL, `livekit-server-sdk-go` |
+| `livekit` | self-hosted SFU для voice-rooms-service (медиатранспорт, сигналинг) — только dev | LiveKit Server |
 | `loki` + `promtail` | сбор и хранение логов контейнеров | Grafana Loki |
 | `prometheus` | сбор метрик | Prometheus |
 | `grafana` | дашборды логов и метрик | Grafana |
@@ -55,9 +58,10 @@
 
 ## Стек
 
-- **Backend:** Go 1.24/1.25, [golang-migrate](https://github.com/golang-migrate/migrate)
+- **Backend:** Go 1.24/1.25/1.26, [golang-migrate](https://github.com/golang-migrate/migrate)
 - **Frontend:** React 19, Vite, Bun, Biome
-- **БД:** PostgreSQL 16 (auth), SQLite (nexus, файл на volume)
+- **БД:** PostgreSQL 16 — один контейнер `db` на все сервисы, каждый в своей базе (auth, nexus, chat, voice-rooms)
+- **Медиа:** LiveKit (self-hosted SFU для voice-rooms-service, только dev)
 - **Инфраструктура:** Docker Compose, nginx (gateway), Loki/Promtail/Prometheus/Grafana
 - **Dev-режим:** hot-reload через [air](https://github.com/air-verse/air) (Go) и Vite dev server (frontend)
 
@@ -73,6 +77,8 @@ cp .env.example .env
 
 Обязательно замените `JWT_SECRET` на случайную строку от 32 символов — без неё `auth-service` не запустится (`JWT_SECRET is required`).
 
+`LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET` в `.env.example` — фиксированные dev-значения (не секреты), они же прописаны в [docker/livekit/dev.yaml](docker/livekit/dev.yaml): LiveKit не подставляет переменные окружения внутрь своего YAML-конфига, поэтому при смене значений в `.env` файл `dev.yaml` нужно поправить вручную (см. комментарий в нём).
+
 ### 2. Поднять весь стек
 
 ```bash
@@ -81,7 +87,7 @@ docker compose -f docker-compose-dev.yml up -d --build
 
 Что при этом происходит:
 
-1. Стартует `auth-db` (Postgres), ждём `service_healthy`.
+1. Стартует `db` (Postgres), ждём `service_healthy`.
 2. `auth-migrate` и `nexus-migrate` разово применяют миграции и завершаются (`service_completed_successfully`).
 3. Стартуют `auth-service` и `nexus-service` (только после успешных миграций), проходят healthcheck.
 4. Стартует `nexus-service-frontend` (Vite dev server).
@@ -96,7 +102,7 @@ curl http://localhost/auth/health     # auth-service через gateway
 curl http://localhost/nexus/health    # nexus-service через gateway
 ```
 
-Frontend — [http://localhost](http://localhost), Grafana — [http://localhost:3000](http://localhost:3000) (логин/пароль из `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD`, по умолчанию `admin`/`admin`), Prometheus — [http://localhost:9090](http://localhost:9090).
+Frontend — [http://localhost](http://localhost), Grafana — [http://localhost:3000](http://localhost:3000) (логин/пароль из `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD`, по умолчанию `admin`/`admin`), Prometheus — [http://localhost:9090](http://localhost:9090), MinIO — консоль [http://localhost:9001](http://localhost:9001) и S3 API на `:9000` (логин/пароль из `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`, по умолчанию `minioadmin`/`minioadmin_change_me`) — это единственное файловое хранилище `nexus-service`, без него сервис не поднимется.
 
 ### 4. Логи и остановка
 
@@ -110,6 +116,25 @@ docker compose -f docker-compose-dev.yml down
 docker compose -f docker-compose-dev.yml down -v
 ```
 
+### 5. Доступ с другого устройства по LAN (нужен для голосовых комнат)
+
+`gateway` публикует порты `80`/`443` на все интерфейсы хоста, так что с другого устройства в той же wifi-сети стек открывается по `http://<LAN IP хоста>/` (узнать IP: `hostname -I` или `ip addr`). Для страниц без микрофона (`nexus`, `chat`) этого достаточно — но для голосовых комнат обычного `http://` недостаточно: браузеры (в т.ч. мобильные) считают secure context только `https://` и `localhost`, а без него `navigator.mediaDevices` недоступен и подключение к LiveKit не открывается вообще (см. `docker/nginx/dev/nginx.conf`, `docs/tz-voice-rooms.md`).
+
+Поэтому `gateway` в dev слушает ещё и `443` с локальным TLS-сертификатом (mkcert). Один раз на хосте:
+
+```bash
+# Arch: sudo pacman -S mkcert; на других дистрибутивах — см. github.com/FiloSottile/mkcert
+cd docker/nginx/certs
+mkcert -cert-file dev.pem -key-file dev-key.pem localhost 127.0.0.1 ::1 <LAN IP хоста>
+cp "$(mkcert -CAROOT)/rootCA.pem" .
+```
+
+Файлы `docker/nginx/certs/*.pem` не коммитятся (`.gitignore`) — генерируются заново на каждой машине. После генерации перезапустите `gateway`, а `LIVEKIT_PUBLIC_WS_URL` в `.env` укажите со схемой `wss://` и LAN IP (см. комментарий в `.env.example`), затем перезапустите `voice-rooms-service`.
+
+С другого устройства (телефона):
+1. Зайти на `http://<LAN IP хоста>/dev-root-ca.pem` и скачать/установить сертификат как доверенный корневой (Android: Настройки → Безопасность → Шифрование и учётные данные → Установить сертификат → «ЦС»).
+2. Дальше открывать стек по `https://<LAN IP хоста>/` — без этого шага `https://` покажет предупреждение о недоверенном сертификате.
+
 ## Продакшн
 
 `docker-compose-prod.yml` — отдельный оркестратор для прод-окружения. Отличия от dev-стека:
@@ -117,8 +142,9 @@ docker compose -f docker-compose-dev.yml down -v
 - `auth-service`, `nexus-service`, `nexus-service-frontend` собираются из `Dockerfile.prod` (статические бинарники/статическая сборка, без bind-mount исходников и без air/Vite dev server).
 - `gateway` слушает `80` и `443`, сам порт `80` отдаёт только ACME-challenge и 301-редирект на `https`; вся остальная маршрутизация (auth/nexus/frontend, rate-limit, блокировка служебных путей) — как в dev, но поверх TLS.
 - TLS-сертификат выпускает и продлевает `certbot` (Let's Encrypt, HTTP-01/webroot).
-- `auth-db` не публикует `5432` наружу — доступ только из docker-сети.
+- `db` не публикует `5432` наружу — доступ только из docker-сети.
 - `prometheus`/`grafana` публикуются на `127.0.0.1` (заходить через SSH-туннель, например `ssh -L 3000:localhost:3000 user@host`), т.к. своей авторизации перед ними в этом стеке нет.
+- `minio` — S3 API не публикуется вообще (как `db`, доступ только из docker-сети — его читает лишь `nexus-service`), консоль тоже только на `127.0.0.1` через SSH-туннель.
 
 ### Предварительные условия
 
@@ -198,21 +224,25 @@ cd services/auth-service
 go run ./cmd/migrate -dsn="pgx5://postgres:postgres@localhost:5432/auth-db?sslmode=disable" up
 ```
 
-### nexus-service (SQLite, golang-migrate)
+### nexus-service / chat-service / voice-rooms-service (Postgres, golang-migrate)
 
-Бинарник `nexus-migrate` на данный момент поддерживает только применение миграций (`up`); отдельных команд `down`/`version` в CLI нет. БД — файл `nexus.sqlite` на именованном volume `nexus_data`.
+Живут в том же контейнере `db`, что и auth-service — каждый в своей базе (`NEXUS_DB_NAME`/`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME`, по умолчанию `nexus`/`chat`/`voice_rooms`; сами базы создаёт init-скрипт [docker/postgres/create-multiple-databases.sh](docker/postgres/create-multiple-databases.sh) при первом старте контейнера). Изоляция между сервисами — на уровне отдельных баз, не пользователей: `POSTGRES_USER`/`POSTGRES_PASSWORD` общие для всех.
+
+Бинарники `nexus-migrate`/`chat-migrate`/`voice-rooms-migrate` на данный момент поддерживают только применение миграций (`up`); отдельных команд `down`/`version` в CLI нет.
 
 ```bash
 docker compose -f docker-compose-dev.yml run --rm nexus-migrate
+docker compose -f docker-compose-dev.yml run --rm chat-migrate
+docker compose -f docker-compose-dev.yml run --rm voice-rooms-migrate
 ```
 
-SQL-файлы — в [services/nexus-service/cmd/migrate/migrations](services/nexus-service/cmd/migrate/migrations).
+SQL-файлы — в `services/<service>/cmd/migrate/migrations`.
 
-Локально без Docker:
+Локально без Docker (нужен доступ к `db` из `.env`):
 
 ```bash
 cd services/nexus-service
-go run ./cmd/migrate -dsn=./nexus.sqlite
+go run ./cmd/migrate -dsn="pgx5://postgres:postgres@localhost:5432/nexus?sslmode=disable"
 ```
 
 ### Как это связано с автозапуском
@@ -232,12 +262,17 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 
 | Переменная | Назначение |
 |---|---|
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | подключение `auth-service`/`auth-migrate` к Postgres |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | подключение к общему Postgres-контейнеру `db` (в dev `DB_PORT` — ещё и порт на хосте; в проде порт наружу не публикуется) |
+| `DB_NAME` | база auth-service внутри `db` |
+| `NEXUS_DB_NAME`, `CHAT_DB_NAME`, `VOICE_ROOMS_DB_NAME` | имена баз внутри `db` для остальных сервисов (`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME` — только dev, в проде эти сервисы не заведены) |
 | `JWT_SECRET` | обязателен, ≥32 символов, подпись access/refresh токенов |
 | `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL` | время жизни токенов |
 | `COOKIE_SECURE`, `COOKIE_DOMAIN`, `COOKIE_PATH_PREFIX` | параметры cookie с токенами (для локальной разработки по http — `COOKIE_SECURE=false`; в проде всегда `true`, задаётся compose-файлом напрямую) |
 | `AUTH_SERVICE_NAME`, `AUTH_SERVICE_PORT`, `NEXUS_SERVICE_NAME`, `SERVICE_ENV` | имя/порт/окружение сервисов |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | ключи LiveKit (voice-rooms-service и сам LiveKit); в dev — фиксированные значения, см. выше |
+| `LIVEKIT_PUBLIC_WS_URL` | адрес LiveKit, который получает браузер через gateway (по умолчанию `ws://localhost/livekit`) |
 | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | доступ в Grafana (в dev есть дефолты `admin`/`admin`, в проде обязательны) |
+| `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_CONSOLE_PORT`, `MINIO_NEXUS_BUCKET` | учётка, порт консоли и бакет MinIO — единственного файлового хранилища `nexus-service`, обязателен (в dev есть ещё `MINIO_API_PORT` — S3 API наружу; в проде порт наружу не публикуется, а сама учётка обязательна) |
 | `DOMAIN` | только прод: домен для TLS-сертификата и `server_name` gateway |
 | `CERTBOT_EMAIL` | только прод: контактный email для Let's Encrypt |
 
@@ -266,13 +301,18 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 │   ├── auth-service/             # Dockerfile.dev / Dockerfile.prod
 │   ├── nexus-service/            # Dockerfile.dev / Dockerfile.prod
 │   ├── nexus-service-frontend/   # Dockerfile.dev / Dockerfile.prod
+│   ├── chat-service/             # Dockerfile.dev / Dockerfile.prod — только dev
+│   ├── voice-rooms-service/      # Dockerfile.dev / Dockerfile.prod — только dev
+│   ├── livekit/                  # dev.yaml — конфиг self-hosted SFU, только dev
 │   ├── loki/ prometheus/ promtail/
 │   └── certbot/                  # выпуск/продление TLS-сертификата (прод)
 ├── services/
 │   ├── auth-service/              # Go, cmd/auth-service + cmd/migrate
 │   ├── nexus-service/              # Go, cmd/nexus-service + cmd/migrate
+│   ├── chat-service/                # Go, cmd/chat-service + cmd/migrate — только dev
+│   ├── voice-rooms-service/         # Go, cmd/voice-rooms-service + cmd/migrate — только dev
 │   └── nexus-service-frontend/     # React + Vite, nginx.conf — для прод-образа (Dockerfile.prod)
 └── docs/                          # форматы импорта данных
 ```
 
-Документация по каждому сервису — в его собственном каталоге `docs/` (например, [services/nexus-service/docs/api.md](services/nexus-service/docs/api.md), [services/nexus-service/docs/domain.md](services/nexus-service/docs/domain.md)).
+Документация по каждому сервису — в его собственном каталоге `docs/` (например, [services/nexus-service/docs/api.md](services/nexus-service/docs/api.md), [services/nexus-service/docs/domain.md](services/nexus-service/docs/domain.md), [services/voice-rooms-service/docs/architecture.md](services/voice-rooms-service/docs/architecture.md), [services/voice-rooms-service/docs/api.md](services/voice-rooms-service/docs/api.md), [services/voice-rooms-service/docs/scope.md](services/voice-rooms-service/docs/scope.md)).

@@ -6,15 +6,25 @@ services:
     image: nginx:1.27-alpine
     ports:
       - "80:80"
+      - "443:443"
     volumes:
       - ./docker/nginx/dev/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./docker/nginx/includes:/etc/nginx/includes:ro
+      # mkcert-сертификат для HTTPS в dev (см. README) — генерируется локально,
+      # в git не попадает.
+      - ./docker/nginx/certs:/etc/nginx/certs:ro
+    # LiveKit слушает на хосте (network_mode: host) — прокси /livekit
+    # обращается к нему через host.docker.internal, см. сервис livekit
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       auth-service:
         condition: service_healthy
       nexus-service:
         condition: service_healthy
       chat-service:
+        condition: service_healthy
+      voice-rooms-service:
         condition: service_healthy
       nexus-service-frontend:
         condition: service_started
@@ -29,7 +39,7 @@ services:
     command: ["up"]
     restart: on-failure
     depends_on:
-      auth-db:
+      db:
         condition: service_healthy
     environment:
       DB_HOST: ${DB_HOST}
@@ -51,7 +61,7 @@ services:
       - go_mod_cache:/go/pkg/mod
       - go_build_cache:/root/.cache/go-build
     depends_on:
-      auth-db:
+      db:
         condition: service_healthy
       auth-migrate:
         condition: service_completed_successfully
@@ -83,14 +93,19 @@ services:
     build:
       context: ./services/nexus-service
       dockerfile: ../../docker/nexus-service/Dockerfile.prod
-    entrypoint: ["/app/nexus-migrate", "-dsn=/data/nexus.sqlite"]
+    entrypoint: ["/app/nexus-migrate"]
     restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       SERVICE_NAME: ${NEXUS_SERVICE_NAME}
       SERVICE_ENV: ${SERVICE_ENV}
-      DSN: /data/nexus.sqlite
-    volumes:
-      - nexus_data:/data
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${NEXUS_DB_NAME:-nexus}
 
   # ── Nexus Service (hot-reload через air) ──────────────────────────────────────
   nexus-service:
@@ -103,33 +118,49 @@ services:
     depends_on:
       nexus-migrate:
         condition: service_completed_successfully
+      minio:
+        condition: service_healthy
     environment:
-      DSN: /data/nexus.sqlite
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${NEXUS_DB_NAME:-nexus}
+      # Файлы хранятся только в S3-совместимом хранилище (MinIO выше) —
+      # без него сервис не запустится.
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${MINIO_NEXUS_BUCKET:-nexus-files}
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin_change_me}
     volumes:
       - ./services/nexus-service:/app
       - go_mod_cache:/go/pkg/mod
       - go_build_cache:/root/.cache/go-build
-      - nexus_data:/data
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 120s # первая CGO-сборка (sqlite) в air небыстрая
+      start_period: 90s # первая сборка в air при холодном старте
 
   # ── Chat Migrations ──────────────────────────────────────────────────────────
   chat-migrate:
     build:
       context: ./services/chat-service
       dockerfile: ../../docker/chat-service/Dockerfile.prod
-    entrypoint: ["/app/chat-migrate", "-dsn=/data/chat.sqlite"]
+    entrypoint: ["/app/chat-migrate"]
     restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       SERVICE_NAME: ${CHAT_SERVICE_NAME}
       SERVICE_ENV: ${SERVICE_ENV}
-      DSN: /data/chat.sqlite
-    volumes:
-      - chat_data:/data
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${CHAT_DB_NAME:-chat}
 
   # ── Chat Service (hot-reload через air) ──────────────────────────────────────
   chat-service:
@@ -143,7 +174,11 @@ services:
       chat-migrate:
         condition: service_completed_successfully
     environment:
-      DSN: /data/chat.sqlite
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${CHAT_DB_NAME:-chat}
       STORAGE_DIR: /data/uploads
     volumes:
       - ./services/chat-service:/app
@@ -155,7 +190,81 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 120s # первая CGO-сборка (sqlite) в air небыстрая
+      start_period: 90s # первая сборка в air при холодном старте
+
+  # ── Voice Rooms Migrations ────────────────────────────────────────────────────
+  voice-rooms-migrate:
+    build:
+      context: ./services/voice-rooms-service
+      dockerfile: ../../docker/voice-rooms-service/Dockerfile.prod
+    entrypoint: ["/app/voice-rooms-migrate"]
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SERVICE_NAME: ${VOICE_ROOMS_SERVICE_NAME}
+      SERVICE_ENV: ${SERVICE_ENV}
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${VOICE_ROOMS_DB_NAME:-voice_rooms}
+
+  # ── Voice Rooms Service (hot-reload через air) ──────────────────────────────────
+  voice-rooms-service:
+    build:
+      context: ./services/voice-rooms-service
+      dockerfile: ../../docker/voice-rooms-service/Dockerfile.dev
+    restart: unless-stopped
+    expose:
+      - "8080"
+    # LiveKit слушает на хосте (network_mode: host, см. сервис livekit) — из
+    # bridge-сети docker к нему обращаемся через host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      voice-rooms-migrate:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${VOICE_ROOMS_DB_NAME:-voice_rooms}
+      LIVEKIT_HOST: http://host.docker.internal:${LIVEKIT_PORT:-7880}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+      LIVEKIT_PUBLIC_WS_URL: ${LIVEKIT_PUBLIC_WS_URL:-ws://localhost/livekit}
+    volumes:
+      - ./services/voice-rooms-service:/app
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 90s # первая сборка в air при холодном старте
+
+  # ── LiveKit (self-hosted SFU) ────────────────────────────────────────────────
+  # network_mode: host — самый простой способ дать LiveKit реально работающий
+  # ICE/UDP-медиапоток в локальном dev-окружении без проброса тысяч UDP-портов
+  # через docker (см. docs/tz-voice-rooms.md, 7.1/7.3). Из-за этого сервис не
+  # резолвится по имени контейнера — остальные сервисы обращаются к нему через
+  # host.docker.internal (voice-rooms-service, gateway) либо localhost
+  # (сам LiveKit шлет вебхуки на опубликованный порт gateway). Работает на
+  # Linux-хосте; на Docker Desktop (Mac/Windows) network_mode: host не
+  # поддерживается — это ограничение только dev-стенда.
+  livekit:
+    image: livekit/livekit-server:v1.8
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}"
+    volumes:
+      - ./docker/livekit/dev.yaml:/etc/livekit.yaml:ro
+    command: ["--config", "/etc/livekit.yaml"]
 
   # ── Nexus Frontend (hot-reload через vite dev server) ──────────────────────────
   nexus-service-frontend:
@@ -170,23 +279,52 @@ services:
       # внутри контейнера "localhost" — это сам контейнер, а не gateway
       VITE_SERVICE_GATEWAY_DEV_PROXY_TARGET: http://gateway
 
-  # ── Postgres (auth-service dependency) ───────────────────────────────────────
-  auth-db:
+  # ── Postgres (общий для auth/nexus/chat/voice-rooms) ─────────────────────────
+  # Один контейнер на все сервисы, каждый в своей базе — изоляция на уровне
+  # отдельных баз (не схем), не пользователей; для self-hosted личного стенда
+  # этого достаточно. Один POSTGRES_USER/PASSWORD на все базы.
+  db:
     image: postgres:16-alpine
     restart: unless-stopped
     ports:
-      - "5432:5432"
+      - "${DB_PORT:-5432}:5432"
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: ${DB_NAME}
+      # POSTGRES_DB намеренно не задан — базы создаёт init-скрипт ниже
+      POSTGRES_MULTIPLE_DATABASES: ${DB_NAME},${NEXUS_DB_NAME:-nexus},${CHAT_DB_NAME:-chat},${VOICE_ROOMS_DB_NAME:-voice_rooms}
     volumes:
-      - auth_db_data:/var/lib/postgresql/data
+      - ./docker/postgres/create-multiple-databases.sh:/docker-entrypoint-initdb.d/create-multiple-databases.sh:ro
+      - db_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER}"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # ── MinIO (S3-совместимое хранилище) ──────────────────────────────────────────
+  # Единственное файловое хранилище nexus-service (см. его environment ниже) —
+  # без этого сервиса nexus-service не запустится. Официальный minio/minio на
+  # Docker Hub больше не обновляется (архивирован в 2026-04, публикация
+  # бесплатных образов остановлена в 2025-10) — тег ниже последний из
+  # существовавших, свежих патчей безопасности для него уже не будет.
+  minio:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_change_me}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   # ── Loki (хранилище логов) ────────────────────────────────────────────────────
   loki:
@@ -235,11 +373,11 @@ services:
       - prometheus
 
 volumes:
-  auth_db_data:
-  nexus_data:
+  db_data:
   chat_data:
   go_mod_cache:
   go_build_cache:
   loki_data:
   prometheus_data:
   grafana_data:
+  minio_data:
