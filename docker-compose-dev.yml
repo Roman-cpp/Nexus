@@ -266,6 +266,28 @@ services:
       - ./docker/livekit/dev.yaml:/etc/livekit.yaml:ro
     command: ["--config", "/etc/livekit.yaml"]
 
+  # ── Package Registry ─────────────────────────────────────────────────────────
+  # Приватный npm для scope @nexus: фронты ставят отсюда @nexus/ui-kit, всё
+  # остальное реестр проксирует в npmjs. Порт опубликован наружу, потому что
+  # клиентов двое — bun install на хосте и сборка образов фронтов.
+  verdaccio:
+    # Тег плавающий, в отличие от остальных сервисов: реестр держит данные в
+    # своём томе и переживает обновление минорной версии без миграций.
+    image: verdaccio/verdaccio:6
+    restart: unless-stopped
+    ports:
+      - "${VERDACCIO_PORT:-4873}:4873"
+    volumes:
+      - ./docker/verdaccio/config.yaml:/verdaccio/conf/config.yaml:ro
+      # Именованный том, а не каталог хоста: процесс в образе работает под
+      # uid 10001 и на bind-mount не получит прав на запись.
+      - verdaccio_storage:/verdaccio/storage
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4873/-/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   # ── Nexus Frontend (hot-reload через vite dev server) ──────────────────────────
   nexus-service-frontend:
     build:
@@ -402,3 +424,4 @@ volumes:
   prometheus_data:
   grafana_data:
   minio_data:
+  verdaccio_storage:

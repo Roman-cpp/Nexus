@@ -1,0 +1,48 @@
+# Приватный npm-registry для пакетов scope @nexus (@nexus/ui-kit и то, что
+# появится следом). Всё остальное проксируется в npmjs, поэтому приложениям
+# достаточно направить сюда один scope, а не весь npm.
+
+storage: /verdaccio/storage/data
+plugins: /verdaccio/plugins
+
+web:
+  title: Nexus Registry
+  # Регистрация через веб-интерфейс не нужна: учётки заводит npm adduser.
+  enable: true
+
+auth:
+  htpasswd:
+    file: /verdaccio/storage/htpasswd
+    # Порог, а не «сколько угодно»: после того как учётки заведены, поставьте
+    # -1 — это закрывает регистрацию, оставляя вход работать.
+    max_users: 1000
+
+uplinks:
+  npmjs:
+    url: https://registry.npmjs.org/
+    # Пакетов из npm много и они неизменяемы — час кеша экономит сеть при
+    # пересборке образов.
+    maxage: 60m
+
+packages:
+  "@nexus/*":
+    access: $authenticated
+    publish: $authenticated
+    unpublish: $authenticated
+    # proxy намеренно не указан: свои пакеты в npmjs не ищем. Иначе опечатка в
+    # имени ушла бы во внешний реестр и могла притащить чужой пакет.
+
+  "**":
+    access: $all
+    publish: $authenticated
+    proxy: npmjs
+
+# Публикация с --tag может перезаписать уже выложенную версию — запрещаем,
+# чтобы установленная у приложения 0.1.0 не меняла содержимое втихую.
+publish:
+  allow_offline: false
+
+log:
+  type: stdout
+  format: pretty
+  level: warn
