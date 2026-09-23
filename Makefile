@@ -22,6 +22,11 @@ dev-up: check-env-dev ## поднять dev-стек в фоне
 dev-build: check-env-dev ## пересобрать образы и поднять dev-стек
 	$(DC_DEV) up -d --build
 
+dev-rebuild: check-env-dev ## остановить dev-стек, пересобрать образы без кеша и поднять (s=сервис)
+	$(DC_DEV) down
+	$(DC_DEV) build --no-cache $(s)
+	$(DC_DEV) up -d
+
 dev-restart: check-env-dev ## перезапустить dev-стек целиком или сервис (s=gateway)
 	$(DC_DEV) restart $(s)
 
@@ -45,6 +50,11 @@ prod-up: check-env-prod ## поднять прод-стек в фоне
 
 prod-build: check-env-prod ## пересобрать образы и поднять прод-стек
 	$(DC_PROD) up -d --build
+
+prod-rebuild: check-env-prod ## остановить прод-стек, пересобрать образы без кеша и поднять (s=сервис)
+	$(DC_PROD) down
+	$(DC_PROD) build --no-cache $(s)
+	$(DC_PROD) up -d
 
 prod-restart: check-env-prod ## перезапустить прод-стек целиком или сервис (s=gateway)
 	$(DC_PROD) restart $(s)
@@ -74,6 +84,6 @@ help: ## показать список команд
 	@grep -hE '^[a-z0-9-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-.PHONY: dev-up dev-build dev-restart dev-down dev-clean dev-logs dev-ps \
-        prod-up prod-build prod-restart prod-down prod-logs prod-ps \
+.PHONY: dev-up dev-build dev-rebuild dev-restart dev-down dev-clean dev-logs dev-ps \
+        prod-up prod-build prod-rebuild prod-restart prod-down prod-logs prod-ps \
         check-env-dev check-env-prod help

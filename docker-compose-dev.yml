@@ -26,7 +26,11 @@ services:
         condition: service_healthy
       voice-rooms-service:
         condition: service_healthy
+      nexus-wiki-service:
+        condition: service_healthy
       nexus-service-frontend:
+        condition: service_started
+      wiki-frontend:
         condition: service_started
     restart: unless-stopped
 
@@ -65,6 +69,8 @@ services:
         condition: service_healthy
       auth-migrate:
         condition: service_completed_successfully
+      mailpit:
+        condition: service_healthy
     environment:
       SERVICE_NAME: ${AUTH_SERVICE_NAME}
       SERVICE_ENV: ${SERVICE_ENV}
@@ -80,12 +86,53 @@ services:
       COOKIE_DOMAIN: ${COOKIE_DOMAIN}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_PATH_PREFIX: ${COOKIE_PATH_PREFIX:-/api/auth}
+      JWT_MFA_TTL: ${JWT_MFA_TTL:-10m}
+      # Коды подтверждения почты и второго фактора
+      AUTH_CODE_TTL: ${AUTH_CODE_TTL:-10m}
+      AUTH_CODE_RESEND_COOLDOWN: ${AUTH_CODE_RESEND_COOLDOWN:-60s}
+      AUTH_CODE_MAX_ATTEMPTS: ${AUTH_CODE_MAX_ATTEMPTS:-5}
+      ACCOUNT_RESTORE_WINDOW: ${ACCOUNT_RESTORE_WINDOW:-8760h}
+      # В dev письма уходят в mailpit и наружу не отправляются:
+      # transport=none и без логина, потому что mailpit не требует ни TLS,
+      # ни аутентификации. Для прода это обязано быть starttls/tls.
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_TRANSPORT: ${SMTP_TRANSPORT:-none}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-no-reply@nexus.local}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Nexus}
+      SMTP_TIMEOUT: ${SMTP_TIMEOUT:-5s}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:$${SERVICE_PORT}/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 90s # первая сборка в air при холодном старте
+
+  # ── Mailpit (перехват исходящей почты) ───────────────────────────────────────
+  # Принимает SMTP на 1025 и показывает письма в веб-интерфейсе на 8025.
+  # Наружу не отправляет ничего: коды подтверждения и второго фактора
+  # читаются глазами в UI, реальные ящики при разработке не задеваются.
+  mailpit:
+    # ghcr, а не Docker Hub: там тот же официальный образ проекта, но без
+    # лимитов на анонимные пуллы.
+    image: ghcr.io/axllent/mailpit:v1.28.4
+    restart: unless-stopped
+    expose:
+      - "1025"
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+      MP_MAX_MESSAGES: 500
+    healthcheck:
+      # У образа нет ни wget, ни curl — mailpit умеет проверять себя сам.
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   # ── Nexus Migrations ─────────────────────────────────────────────────────────────
 
@@ -236,6 +283,7 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
       LIVEKIT_PUBLIC_WS_URL: ${LIVEKIT_PUBLIC_WS_URL:-ws://localhost/livekit}
+      LIVEKIT_TOKEN_TTL: ${LIVEKIT_TOKEN_TTL:-10m}
     volumes:
       - ./services/voice-rooms-service:/app
       - go_mod_cache:/go/pkg/mod
@@ -246,6 +294,95 @@ services:
       timeout: 5s
       retries: 5
       start_period: 90s # первая сборка в air при холодном старте
+
+  # ── Nexus Wiki: миграции ─────────────────────────────────────────────────────
+  # Приложение «Wiki» по ТЗ docs/tz-wiki.md. Заменило прежнюю вику 2026-09-20 и
+  # заняло её адреса в gateway (/wiki/, /api/wiki/v1); база своя — nexus_wiki.
+  nexus-wiki-migrate:
+    build:
+      context: ./services/nexus-wiki-service
+      dockerfile: ../../docker/nexus-wiki-service/Dockerfile.prod
+    entrypoint: ["/app/nexus-wiki-migrate"]
+    # -create-db: init-скрипт Postgres создаёт базы только при первичной
+    # инициализации тома, и на уже поднятом стенде базы нового сервиса в нём нет.
+    # -seed: демонстрационная книга, только если её ещё нет.
+    command: ["-create-db", "-seed"]
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SERVICE_ENV: ${SERVICE_ENV}
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${NEXUS_WIKI_DB_NAME:-nexus_wiki}
+
+  # ── Nexus Wiki: сервис (hot-reload через air) ────────────────────────────────
+  nexus-wiki-service:
+    build:
+      context: ./services/nexus-wiki-service
+      dockerfile: ../../docker/nexus-wiki-service/Dockerfile.dev
+    restart: unless-stopped
+    expose:
+      - "8080"
+    depends_on:
+      nexus-wiki-migrate:
+        condition: service_completed_successfully
+    environment:
+      SERVICE_ENV: ${SERVICE_ENV}
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${NEXUS_WIKI_DB_NAME:-nexus_wiki}
+      # Пределы синхронной выгрузки архива (ТЗ, NFR-1) и частота анонимных
+      # запросов (NFR-4) — то, что стоит уметь подкрутить без пересборки.
+      EXPORT_MAX_PAGES: ${NEXUS_WIKI_EXPORT_MAX_PAGES:-2000}
+      EXPORT_MAX_MB: ${NEXUS_WIKI_EXPORT_MAX_MB:-200}
+      ANON_RATE_PER_MIN: ${NEXUS_WIKI_ANON_RATE_PER_MIN:-60}
+    volumes:
+      - ./services/nexus-wiki-service:/app
+      - go_mod_cache:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 90s # первая сборка в air при холодном старте
+
+  # ── Wiki: фронтенд ───────────────────────────────────────────────────────────
+  # Тот самый интерфейс из services/wiki-frontend, переведённый на новый API.
+  wiki-frontend:
+    build:
+      context: ./services/wiki-frontend
+      dockerfile: ../../docker/wiki-frontend/Dockerfile.dev
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      nexus-wiki-service:
+        condition: service_started
+    volumes:
+      - ./services/wiki-frontend:/app
+      - /app/node_modules
+      # ВРЕМЕННО, пока wiki-frontend не переведён на @roman-cpp/nexus-ui-kit:
+      # пакет кладётся в node_modules напрямую из packages/ui-kit. Реестр уже
+      # есть — пакет опубликован в GitHub Packages, и nexus-service-frontend
+      # ставит его оттуда обычной зависимостью. Дело только в этом приложении.
+      #
+      # Монтируются только dist и package.json. Каталог пакета целиком брать
+      # нельзя: в packages/ui-kit/node_modules лежит свой react (bun ставит
+      # peer-зависимости), и два экземпляра React ломают хуки.
+      #
+      # В package.json приложения пакета намеренно нет: иначе
+      # `bun install --frozen-lockfile` в сборке образа падал бы на резолве —
+      # имени @nexus/ui-kit в реестре нет. Переведём приложение — сюда придёт
+      # обычная зависимость, а монтирования уйдут.
+      - ./packages/ui-kit/dist:/app/node_modules/@nexus/ui-kit/dist:ro
+      - ./packages/ui-kit/package.json:/app/node_modules/@nexus/ui-kit/package.json:ro
 
   # ── LiveKit (self-hosted SFU) ────────────────────────────────────────────────
   # network_mode: host — самый простой способ дать LiveKit реально работающий
@@ -271,6 +408,10 @@ services:
     build:
       context: ./services/nexus-service-frontend
       dockerfile: ../../docker/nexus-service-frontend/Dockerfile.dev
+      # @roman-cpp/nexus-ui-kit приватный, и bun install в сборке без токена
+      # не пройдёт. Секретом, а не ARG: ARG остаётся в истории слоёв.
+      secrets:
+        - github_token
     restart: unless-stopped
     volumes:
       - ./services/nexus-service-frontend:/app
@@ -278,8 +419,11 @@ services:
     environment:
       # внутри контейнера "localhost" — это сам контейнер, а не gateway
       VITE_SERVICE_GATEWAY_DEV_PROXY_TARGET: http://gateway
+      # CMD образа делает `bun install --frozen-lockfile` при каждом старте —
+      # секрет сборки туда не доедет, токен нужен в окружении контейнера.
+      GITHUB_TOKEN: ${GITHUB_TOKEN:?нужен classic PAT со scope read:packages}
 
-  # ── Postgres (общий для auth/nexus/chat/voice-rooms) ─────────────────────────
+  # ── Postgres (общий для auth/nexus/chat/voice-rooms/wiki) ────────────────────
   # Один контейнер на все сервисы, каждый в своей базе — изоляция на уровне
   # отдельных баз (не схем), не пользователей; для self-hosted личного стенда
   # этого достаточно. Один POSTGRES_USER/PASSWORD на все базы.
@@ -292,7 +436,7 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       # POSTGRES_DB намеренно не задан — базы создаёт init-скрипт ниже
-      POSTGRES_MULTIPLE_DATABASES: ${AUTH_DB_NAME},${NEXUS_DB_NAME:-nexus},${CHAT_DB_NAME:-chat},${VOICE_ROOMS_DB_NAME:-voice_rooms}
+      POSTGRES_MULTIPLE_DATABASES: ${AUTH_DB_NAME},${NEXUS_DB_NAME:-nexus},${CHAT_DB_NAME:-chat},${VOICE_ROOMS_DB_NAME:-voice_rooms},${NEXUS_WIKI_DB_NAME:-nexus_wiki}
     volumes:
       - ./docker/postgres/create-multiple-databases.sh:/docker-entrypoint-initdb.d/create-multiple-databases.sh:ro
       - db_data:/var/lib/postgresql/data
@@ -402,3 +546,10 @@ volumes:
   prometheus_data:
   grafana_data:
   minio_data:
+
+# Токен GitHub Packages для сборки фронтендов. Берётся из окружения, а не из
+# файла: в .env он и так лежит, а отдельный файл с токеном пришлось бы
+# заводить и не забыть внести в .gitignore.
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN

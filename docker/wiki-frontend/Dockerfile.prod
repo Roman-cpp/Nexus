@@ -1,0 +1,29 @@
+# ── Build stage ──────────────────────────────────────────────────────────────
+FROM oven/bun:1-alpine AS builder
+WORKDIR /app
+
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+
+COPY . .
+RUN bun run build
+
+# ── Runtime stage ────────────────────────────────────────────────────────────
+# Статику отдаёт свой nginx: gateway проксирует на него, как на остальные
+# фронтенды, и не знает, файлы это или dev-сервер.
+FROM nginx:1.27-alpine
+
+COPY --from=builder /app/dist /usr/share/nginx/html/wiki
+
+# SPA-фолбэк: маршруты приложения (/wiki/spaces/...) обслуживает клиент,
+# на сервере таких файлов нет.
+RUN printf '%s\n' \
+  'server {' \
+  '  listen 80;' \
+  '  root /usr/share/nginx/html;' \
+  '  location /wiki/ {' \
+  '    try_files $uri $uri/ /wiki/index.html;' \
+  '  }' \
+  '}' > /etc/nginx/conf.d/default.conf
+
+EXPOSE 80

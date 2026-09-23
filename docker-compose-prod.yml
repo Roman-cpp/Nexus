@@ -123,6 +123,23 @@ services:
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:?COOKIE_DOMAIN is required in prod}
       COOKIE_SECURE: "true"
       COOKIE_PATH_PREFIX: ${COOKIE_PATH_PREFIX:-/api/auth}
+      JWT_MFA_TTL: ${JWT_MFA_TTL:-10m}
+      AUTH_CODE_TTL: ${AUTH_CODE_TTL:-10m}
+      AUTH_CODE_RESEND_COOLDOWN: ${AUTH_CODE_RESEND_COOLDOWN:-60s}
+      AUTH_CODE_MAX_ATTEMPTS: ${AUTH_CODE_MAX_ATTEMPTS:-5}
+      ACCOUNT_RESTORE_WINDOW: ${ACCOUNT_RESTORE_WINDOW:-8760h}
+      # Обязательны: без SMTP_HOST сервис поднимется, но коды подтверждения
+      # будут писаться в лог вместо отправки — регистрация и второй фактор
+      # окажутся нерабочими, причём молча.
+      SMTP_HOST: ${SMTP_HOST:?SMTP_HOST is required in prod}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      # none оставил бы коды входа в открытом виде на пути до релея.
+      SMTP_TRANSPORT: ${SMTP_TRANSPORT:-starttls}
+      SMTP_USERNAME: ${SMTP_USERNAME:?SMTP_USERNAME is required in prod}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?SMTP_PASSWORD is required in prod}
+      SMTP_FROM: ${SMTP_FROM:?SMTP_FROM is required in prod}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Nexus}
+      SMTP_TIMEOUT: ${SMTP_TIMEOUT:-5s}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:$${SERVICE_PORT}/health || exit 1"]
       interval: 10s
@@ -190,6 +207,9 @@ services:
       dockerfile: ../../docker/nexus-service-frontend/Dockerfile.prod
       additional_contexts:
         docker-assets: ./docker/nexus-service-frontend
+      # @roman-cpp/nexus-ui-kit приватный — bun install в сборке требует токен.
+      secrets:
+        - github_token
     restart: unless-stopped
     expose:
       - "80"
@@ -240,6 +260,7 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
       LIVEKIT_PUBLIC_WS_URL: wss://${DOMAIN}/livekit
+      LIVEKIT_TOKEN_TTL: ${LIVEKIT_TOKEN_TTL:-10m}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
       interval: 10s
@@ -396,3 +417,9 @@ volumes:
   prometheus_data:
   grafana_data:
   minio_data:
+
+# Токен GitHub Packages для сборки фронтендов. В прод-образе рантайм-установки
+# нет — nginx отдаёт готовый dist, поэтому секрет нужен только на сборку.
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN
