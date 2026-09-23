@@ -1,0 +1,15 @@
+# Dev-образ с hot-reload: исходники монтируются volume'ом, air пересобирает при изменениях
+FROM golang:1.26-alpine
+
+# CGO не нужен: хранилище — Postgres через pgx (чистый Go)
+ENV CGO_ENABLED=0
+
+RUN go install github.com/air-verse/air@latest
+
+WORKDIR /app
+
+# прогреваем кэш модулей в образе (на первом старте скопируется в volume)
+COPY go.mod go.sum ./
+RUN go mod download
+
+CMD ["air", "-c", ".air.toml"]

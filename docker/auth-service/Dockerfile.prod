@@ -1,5 +1,7 @@
 # ── Build stage ──────────────────────────────────────────────────────────────
-FROM golang:1.24-alpine AS builder
+# 1.26 — как в Dockerfile.dev: go.mod сервиса требует go >= 1.25
+# (зависимость go-mail), на 1.24 сборка падает ещё на go mod download.
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 

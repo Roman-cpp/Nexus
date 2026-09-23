@@ -2,8 +2,13 @@
 FROM oven/bun:1-alpine
 WORKDIR /app
 
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+# .npmrc рядом с манифестом: без него bun не знает, где искать @roman-cpp/*.
+# Токена в самом файле нет — там ${GITHUB_TOKEN}, который приезжает секретом
+# сборки. Секрет смонтирован только на время RUN и в слой не попадает, в
+# отличие от ARG или ENV: те видны любому через `docker history`.
+COPY package.json bun.lock .npmrc ./
+RUN --mount=type=secret,id=github_token \
+    GITHUB_TOKEN="$(cat /run/secrets/github_token)" bun install --frozen-lockfile
 
 EXPOSE 80
 
