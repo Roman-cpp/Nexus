@@ -33,6 +33,9 @@ dev-restart: check-env-dev ## перезапустить dev-стек целик
 dev-down: ## остановить dev-стек (данные в volume'ах сохраняются)
 	$(DC_DEV) down
 
+dev-stop: ## только остановить контейнеры dev-стека или сервиса, ничего не удаляя (s=auth-service)
+	$(DC_DEV) stop $(s)
+
 dev-clean: ## остановить dev-стек и удалить volume'ы (БД, кэши сборки, логи)
 	@printf 'Удалить volume\x27ы dev-стека (auth_db_data, nexus_data, кэши)? [y/N] ' && read ans && [ "$$ans" = "y" ]
 	$(DC_DEV) down -v
@@ -62,6 +65,9 @@ prod-restart: check-env-prod ## перезапустить прод-стек ц�
 prod-down: check-env-prod ## остановить прод-стек (volume'ы с БД и сертификатами не трогаются)
 	$(DC_PROD) down
 
+prod-stop: check-env-prod ## только остановить контейнеры прод-стека или сервиса, ничего не удаляя (s=certbot)
+	$(DC_PROD) stop $(s)
+
 prod-logs: check-env-prod ## логи прод-стека, следом за выводом (s=certbot)
 	$(DC_PROD) logs -f $(s)
 
@@ -84,6 +90,6 @@ help: ## показать список команд
 	@grep -hE '^[a-z0-9-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-.PHONY: dev-up dev-build dev-rebuild dev-restart dev-down dev-clean dev-logs dev-ps \
-        prod-up prod-build prod-rebuild prod-restart prod-down prod-logs prod-ps \
+.PHONY: dev-up dev-build dev-rebuild dev-restart dev-down dev-stop dev-clean dev-logs dev-ps \
+        prod-up prod-build prod-rebuild prod-restart prod-down prod-stop prod-logs prod-ps \
         check-env-dev check-env-prod help
