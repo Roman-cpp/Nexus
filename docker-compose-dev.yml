@@ -92,6 +92,7 @@ services:
       AUTH_CODE_RESEND_COOLDOWN: ${AUTH_CODE_RESEND_COOLDOWN:-60s}
       AUTH_CODE_MAX_ATTEMPTS: ${AUTH_CODE_MAX_ATTEMPTS:-5}
       ACCOUNT_RESTORE_WINDOW: ${ACCOUNT_RESTORE_WINDOW:-8760h}
+      MODERATOR_EMAILS: ${MODERATOR_EMAILS:-}
       # В dev письма уходят в mailpit и наружу не отправляются:
       # transport=none и без логина, потому что mailpit не требует ни TLS,
       # ни аутентификации. Для прода это обязано быть starttls/tls.
