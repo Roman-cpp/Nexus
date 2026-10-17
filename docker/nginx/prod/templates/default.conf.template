@@ -73,8 +73,6 @@ server {
     # chat-service на прод пока не едет — заглушка с 404 вместо проксирования
     include includes/locations/chat-unavailable.conf;
     include includes/locations/voice-rooms-service.conf;
-    # wiki на прод пока не едет — заглушка с 404 вместо проксирования
-    include includes/locations/wiki-unavailable.conf;
     include includes/locations/errors.conf;
 
     # ---------- NEXUS FRONTEND ----------

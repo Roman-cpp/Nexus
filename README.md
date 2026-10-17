@@ -35,14 +35,12 @@
 
 | Сервис | Назначение | Технологии |
 |---|---|---|
-| `gateway` | единая точка входа, проксирование `/api/auth/**`, `/api/nexus/**`, `/api/wiki/**`, авторизация запросов к сервисам через `auth_request`, rate-limit, JSON-логи | nginx |
+| `gateway` | единая точка входа, проксирование `/api/auth/**`, `/api/nexus/**`, авторизация запросов к сервисам через `auth_request`, rate-limit, JSON-логи | nginx |
 | `auth-service` | регистрация с подтверждением почты, вход с необязательным вторым фактором, JWT (access + refresh в cookie), пользователи | Go, PostgreSQL |
 | `mail-service` | очередь исходящих писем: клиенты (пока только `auth-service`) кладут письмо подписанным HTTP-запросом, воркер доставляет по SMTP с повторами; в проде живёт на отдельном сервере (см. [services/mail-service/README.md](services/mail-service/README.md)) | Go, PostgreSQL |
 | `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги, задачи, заметки с публичными ссылками (notes) | Go, PostgreSQL |
 | `nexus-service-frontend` | UI поверх nexus-service API | React 19, Vite, TypeScript, Zustand, TanStack Query |
 | `voice-rooms-service` | голосовые комнаты (2-10 участников): CRUD, вход/выход, серверный mute, вебхуки LiveKit — только dev, этап 1 ТЗ (см. [services/voice-rooms-service/docs/scope.md](services/voice-rooms-service/docs/scope.md)) | Go, PostgreSQL, `livekit-server-sdk-go` |
-| `nexus-wiki-service` | приложение «Wiki» по [docs/tz-wiki.md](docs/tz-wiki.md): книги с тремя уровнями доступа (`private`/`internal`/`public`), раздельная публикация книг и страниц, участники, ревизии, поиск, выгрузка книги архивом для Obsidian (см. [services/nexus-wiki-service/docs/scope.md](services/nexus-wiki-service/docs/scope.md)) | Go, PostgreSQL |
-| `wiki-frontend` | клиент приложения «Wiki»: список книг, оглавление с деревом, чтение и правка, публикация, настройки доступа, выгрузка | React, Vite |
 | `livekit` | self-hosted SFU для voice-rooms-service (медиатранспорт, сигналинг) — только dev | LiveKit Server |
 | `mailpit` | перехват исходящей почты — только dev: коды подтверждения видны на <http://localhost:8025> и наружу не уходят | Mailpit |
 | `loki` + `promtail` | сбор и хранение логов контейнеров | Grafana Loki |
@@ -104,10 +102,9 @@ docker compose -f docker-compose-dev.yml up -d --build
 curl http://localhost/health          # gateway
 curl http://localhost/auth/health     # auth-service через gateway
 curl http://localhost/nexus/health    # nexus-service через gateway
-curl http://localhost/wiki/health     # nexus-wiki-service через gateway
 ```
 
-Frontend — [http://localhost](http://localhost), «Wiki» — [http://localhost/wiki/](http://localhost/wiki/) (отдельный SPA `services/wiki-frontend`, поэтому не в корне), Grafana — [http://localhost:3000](http://localhost:3000) (логин/пароль из `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD`, по умолчанию `admin`/`admin`), Prometheus — [http://localhost:9090](http://localhost:9090), MinIO — консоль [http://localhost:9001](http://localhost:9001) и S3 API на `:9000` (логин/пароль из `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`, по умолчанию `minioadmin`/`minioadmin_change_me`) — это единственное файловое хранилище `nexus-service`, без него сервис не поднимется.
+Frontend — [http://localhost](http://localhost), Grafana — [http://localhost:3000](http://localhost:3000) (логин/пароль из `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD`, по умолчанию `admin`/`admin`), Prometheus — [http://localhost:9090](http://localhost:9090), MinIO — консоль [http://localhost:9001](http://localhost:9001) и S3 API на `:9000` (логин/пароль из `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`, по умолчанию `minioadmin`/`minioadmin_change_me`) — это единственное файловое хранилище `nexus-service`, без него сервис не поднимется.
 
 ### 4. Логи и остановка
 
@@ -228,35 +225,16 @@ cd services/auth-service
 go run ./cmd/migrate -dsn="pgx5://postgres:postgres@localhost:5432/auth-db?sslmode=disable" up
 ```
 
-### nexus-service / chat-service / voice-rooms-service / nexus-wiki-service (Postgres)
+### nexus-service / chat-service / voice-rooms-service (Postgres)
 
-Живут в том же контейнере `db`, что и auth-service — каждый в своей базе (`NEXUS_DB_NAME`/`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME`/`NEXUS_WIKI_DB_NAME`, по умолчанию `nexus`/`chat`/`voice_rooms`/`nexus_wiki`; сами базы создаёт init-скрипт [docker/postgres/create-multiple-databases.sh](docker/postgres/create-multiple-databases.sh) при первом старте контейнера). Изоляция между сервисами — на уровне отдельных баз, не пользователей: `POSTGRES_USER`/`POSTGRES_PASSWORD` общие для всех.
+Живут в том же контейнере `db`, что и auth-service — каждый в своей базе (`NEXUS_DB_NAME`/`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME`, по умолчанию `nexus`/`chat`/`voice_rooms`; сами базы создаёт init-скрипт [docker/postgres/create-multiple-databases.sh](docker/postgres/create-multiple-databases.sh) при первом старте контейнера). Изоляция между сервисами — на уровне отдельных баз, не пользователей: `POSTGRES_USER`/`POSTGRES_PASSWORD` общие для всех.
 
-Бинарники `nexus-migrate`/`chat-migrate`/`voice-rooms-migrate` поддерживают только применение миграций (`up`); отдельных команд `down`/`version` у них нет. У `nexus-wiki-migrate` свой раннер: он умеет и откат последней миграции (`-down`).
+Бинарники `nexus-migrate`/`chat-migrate`/`voice-rooms-migrate` поддерживают только применение миграций (`up`); отдельных команд `down`/`version` у них нет.
 
 ```bash
 docker compose -f docker-compose-dev.yml run --rm nexus-migrate
 docker compose -f docker-compose-dev.yml run --rm chat-migrate
 docker compose -f docker-compose-dev.yml run --rm voice-rooms-migrate
-docker compose -f docker-compose-dev.yml run --rm nexus-wiki-migrate
-```
-
-**Важно про init-скрипт:** он отрабатывает только при первичной инициализации тома Postgres. Если контейнер `db` уже поднимался раньше, базы сервиса, добавленного позже, в нём нет, и миграция упала бы на `database "nexus_wiki" does not exist`. Поэтому у `nexus-wiki-migrate` есть два флага:
-
-```bash
-# завести базу, если её ещё нет (в dev-compose включён по умолчанию)
-docker compose -f docker-compose-dev.yml run --rm nexus-wiki-migrate -create-db
-
-# плюс демонстрационная книга docs с парой черновиков — чтобы правило видимости
-# было видно сразу; срабатывает, только если книги ещё нет
-docker compose -f docker-compose-dev.yml run --rm nexus-wiki-migrate -create-db -seed
-```
-
-В проде `-seed` не используется, а базу проще завести один раз руками:
-
-```bash
-docker compose -f docker-compose-prod.yml --env-file .env.prod exec db \
-  createdb -U "$DB_USER" "$WIKI_DB_NAME"
 ```
 
 SQL-файлы — в `services/<service>/cmd/migrate/migrations`.
@@ -287,8 +265,7 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 |---|---|
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | подключение к общему Postgres-контейнеру `db` (`DB_PORT` — ещё и порт на хосте; в dev публикуется наружу, в проде — только на `127.0.0.1`, через SSH-туннель) |
 | `AUTH_DB_NAME` | база auth-service внутри `db` |
-| `NEXUS_DB_NAME`, `CHAT_DB_NAME`, `VOICE_ROOMS_DB_NAME`, `WIKI_DB_NAME` | имена баз внутри `db` для остальных сервисов (`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME` — только dev, в проде эти сервисы не заведены) |
-| `WIKI_DEFAULT_ROLE` | роль в пространстве вики для пользователя без явной записи в `memberships`: `editor` (правит любой авторизованный — значение в dev), `viewer` (все читают, правят только те, кому роль выдана явно — значение в проде) или `none` (пространства видны только участникам). Создатель пространства всегда получает `admin` |
+| `NEXUS_DB_NAME`, `CHAT_DB_NAME`, `VOICE_ROOMS_DB_NAME` | имена баз внутри `db` для остальных сервисов (`CHAT_DB_NAME`/`VOICE_ROOMS_DB_NAME` — только dev, в проде эти сервисы не заведены) |
 | `JWT_SECRET` | обязателен, ≥32 символов, подпись access/refresh токенов |
 | `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL` | время жизни токенов |
 | `JWT_MFA_TTL` | время жизни токена между вводом пароля и вводом кода второго фактора (не короче `AUTH_CODE_TTL`) |
@@ -333,8 +310,6 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 │   ├── nexus-service-frontend/   # Dockerfile.dev / Dockerfile.prod
 │   ├── chat-service/             # Dockerfile.dev / Dockerfile.prod — только dev
 │   ├── voice-rooms-service/      # Dockerfile.dev / Dockerfile.prod — только dev
-│   ├── nexus-wiki-service/       # Dockerfile.dev / Dockerfile.prod
-│   ├── wiki-frontend/            # Dockerfile.dev / Dockerfile.prod
 │   ├── livekit/                  # dev.yaml — конфиг self-hosted SFU, только dev
 │   ├── loki/ prometheus/ promtail/
 │   └── certbot/                  # выпуск/продление TLS-сертификата (прод)
@@ -343,10 +318,8 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 │   ├── nexus-service/              # Go, cmd/nexus-service + cmd/migrate
 │   ├── chat-service/                # Go, cmd/chat-service + cmd/migrate — только dev
 │   ├── voice-rooms-service/         # Go, cmd/voice-rooms-service + cmd/migrate — только dev
-│   ├── nexus-wiki-service/          # Go, приложение «Wiki» по docs/tz-wiki.md
-│   ├── wiki-frontend/               # React + Vite, клиент приложения «Wiki»
 │   └── nexus-service-frontend/     # React + Vite, nginx.conf — для прод-образа (Dockerfile.prod)
 └── docs/                          # форматы импорта данных
 ```
 
-Документация по каждому сервису — в его собственном каталоге `docs/` (например, [services/nexus-service/docs/api.md](services/nexus-service/docs/api.md), [services/nexus-service/docs/domain.md](services/nexus-service/docs/domain.md), [services/voice-rooms-service/docs/architecture.md](services/voice-rooms-service/docs/architecture.md), [services/voice-rooms-service/docs/api.md](services/voice-rooms-service/docs/api.md), [services/voice-rooms-service/docs/scope.md](services/voice-rooms-service/docs/scope.md), [services/nexus-wiki-service/docs/architecture.md](services/nexus-wiki-service/docs/architecture.md), [services/nexus-wiki-service/docs/scope.md](services/nexus-wiki-service/docs/scope.md)); ТЗ и контракт приложения «Wiki» — [docs/tz-wiki.md](docs/tz-wiki.md) и [docs/wiki-rest-api.md](docs/wiki-rest-api.md)).
+Документация по каждому сервису — в его собственном каталоге `docs/` (например, [services/nexus-service/docs/api.md](services/nexus-service/docs/api.md), [services/nexus-service/docs/domain.md](services/nexus-service/docs/domain.md), [services/voice-rooms-service/docs/architecture.md](services/voice-rooms-service/docs/architecture.md), [services/voice-rooms-service/docs/api.md](services/voice-rooms-service/docs/api.md), [services/voice-rooms-service/docs/scope.md](services/voice-rooms-service/docs/scope.md))).

@@ -26,11 +26,7 @@ services:
         condition: service_healthy
       voice-rooms-service:
         condition: service_healthy
-      nexus-wiki-service:
-        condition: service_healthy
       nexus-service-frontend:
-        condition: service_started
-      wiki-frontend:
         condition: service_started
     restart: unless-stopped
 
@@ -365,95 +361,6 @@ services:
       retries: 5
       start_period: 90s # первая сборка в air при холодном старте
 
-  # ── Nexus Wiki: миграции ─────────────────────────────────────────────────────
-  # Приложение «Wiki» по ТЗ docs/tz-wiki.md. Заменило прежнюю вику 2026-09-20 и
-  # заняло её адреса в gateway (/wiki/, /api/wiki/v1); база своя — nexus_wiki.
-  nexus-wiki-migrate:
-    build:
-      context: ./services/nexus-wiki-service
-      dockerfile: ../../docker/nexus-wiki-service/Dockerfile.prod
-    entrypoint: ["/app/nexus-wiki-migrate"]
-    # -create-db: init-скрипт Postgres создаёт базы только при первичной
-    # инициализации тома, и на уже поднятом стенде базы нового сервиса в нём нет.
-    # -seed: демонстрационная книга, только если её ещё нет.
-    command: ["-create-db", "-seed"]
-    restart: on-failure
-    depends_on:
-      db:
-        condition: service_healthy
-    environment:
-      SERVICE_ENV: ${SERVICE_ENV}
-      DB_HOST: ${DB_HOST:-db}
-      DB_PORT: 5432
-      DB_USER: ${DB_USER:-postgres}
-      DB_PASSWORD: ${DB_PASSWORD:-postgres}
-      DB_NAME: ${NEXUS_WIKI_DB_NAME:-nexus_wiki}
-
-  # ── Nexus Wiki: сервис (hot-reload через air) ────────────────────────────────
-  nexus-wiki-service:
-    build:
-      context: ./services/nexus-wiki-service
-      dockerfile: ../../docker/nexus-wiki-service/Dockerfile.dev
-    restart: unless-stopped
-    expose:
-      - "8080"
-    depends_on:
-      nexus-wiki-migrate:
-        condition: service_completed_successfully
-    environment:
-      SERVICE_ENV: ${SERVICE_ENV}
-      DB_HOST: ${DB_HOST:-db}
-      DB_PORT: 5432
-      DB_USER: ${DB_USER:-postgres}
-      DB_PASSWORD: ${DB_PASSWORD:-postgres}
-      DB_NAME: ${NEXUS_WIKI_DB_NAME:-nexus_wiki}
-      # Пределы синхронной выгрузки архива (ТЗ, NFR-1) и частота анонимных
-      # запросов (NFR-4) — то, что стоит уметь подкрутить без пересборки.
-      EXPORT_MAX_PAGES: ${NEXUS_WIKI_EXPORT_MAX_PAGES:-2000}
-      EXPORT_MAX_MB: ${NEXUS_WIKI_EXPORT_MAX_MB:-200}
-      ANON_RATE_PER_MIN: ${NEXUS_WIKI_ANON_RATE_PER_MIN:-60}
-    volumes:
-      - ./services/nexus-wiki-service:/app
-      - go_mod_cache:/go/pkg/mod
-      - go_build_cache:/root/.cache/go-build
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 90s # первая сборка в air при холодном старте
-
-  # ── Wiki: фронтенд ───────────────────────────────────────────────────────────
-  # Тот самый интерфейс из services/wiki-frontend, переведённый на новый API.
-  wiki-frontend:
-    build:
-      context: ./services/wiki-frontend
-      dockerfile: ../../docker/wiki-frontend/Dockerfile.dev
-    restart: unless-stopped
-    expose:
-      - "80"
-    depends_on:
-      nexus-wiki-service:
-        condition: service_started
-    volumes:
-      - ./services/wiki-frontend:/app
-      - /app/node_modules
-      # ВРЕМЕННО, пока wiki-frontend не переведён на @roman-cpp/nexus-ui-kit:
-      # пакет кладётся в node_modules напрямую из packages/ui-kit. Реестр уже
-      # есть — пакет опубликован в GitHub Packages, и nexus-service-frontend
-      # ставит его оттуда обычной зависимостью. Дело только в этом приложении.
-      #
-      # Монтируются только dist и package.json. Каталог пакета целиком брать
-      # нельзя: в packages/ui-kit/node_modules лежит свой react (bun ставит
-      # peer-зависимости), и два экземпляра React ломают хуки.
-      #
-      # В package.json приложения пакета намеренно нет: иначе
-      # `bun install --frozen-lockfile` в сборке образа падал бы на резолве —
-      # имени @nexus/ui-kit в реестре нет. Переведём приложение — сюда придёт
-      # обычная зависимость, а монтирования уйдут.
-      - ./packages/ui-kit/dist:/app/node_modules/@nexus/ui-kit/dist:ro
-      - ./packages/ui-kit/package.json:/app/node_modules/@nexus/ui-kit/package.json:ro
-
   # ── LiveKit (self-hosted SFU) ────────────────────────────────────────────────
   # network_mode: host — самый простой способ дать LiveKit реально работающий
   # ICE/UDP-медиапоток в локальном dev-окружении без проброса тысяч UDP-портов
@@ -493,7 +400,7 @@ services:
       # секрет сборки туда не доедет, токен нужен в окружении контейнера.
       GITHUB_TOKEN: ${GITHUB_TOKEN:?нужен classic PAT со scope read:packages}
 
-  # ── Postgres (общий для auth/nexus/chat/voice-rooms/wiki) ────────────────────
+  # ── Postgres (общий для auth/nexus/chat/voice-rooms/mail) ────────────────────
   # Один контейнер на все сервисы, каждый в своей базе — изоляция на уровне
   # отдельных баз (не схем), не пользователей; для self-hosted личного стенда
   # этого достаточно. Один POSTGRES_USER/PASSWORD на все базы.
@@ -506,7 +413,7 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       # POSTGRES_DB намеренно не задан — базы создаёт init-скрипт ниже
-      POSTGRES_MULTIPLE_DATABASES: ${AUTH_DB_NAME},${NEXUS_DB_NAME:-nexus},${CHAT_DB_NAME:-chat},${VOICE_ROOMS_DB_NAME:-voice_rooms},${NEXUS_WIKI_DB_NAME:-nexus_wiki},${MAIL_DB_NAME:-mail-db}
+      POSTGRES_MULTIPLE_DATABASES: ${AUTH_DB_NAME},${NEXUS_DB_NAME:-nexus},${CHAT_DB_NAME:-chat},${VOICE_ROOMS_DB_NAME:-voice_rooms},${MAIL_DB_NAME:-mail-db}
     volumes:
       - ./docker/postgres/create-multiple-databases.sh:/docker-entrypoint-initdb.d/create-multiple-databases.sh:ro
       - db_data:/var/lib/postgresql/data
