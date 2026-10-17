@@ -37,6 +37,7 @@
 |---|---|---|
 | `gateway` | единая точка входа, проксирование `/api/auth/**`, `/api/nexus/**`, `/api/wiki/**`, авторизация запросов к сервисам через `auth_request`, rate-limit, JSON-логи | nginx |
 | `auth-service` | регистрация с подтверждением почты, вход с необязательным вторым фактором, JWT (access + refresh в cookie), пользователи | Go, PostgreSQL |
+| `mail-service` | очередь исходящих писем: клиенты (пока только `auth-service`) кладут письмо подписанным HTTP-запросом, воркер доставляет по SMTP с повторами; в проде живёт на отдельном сервере (см. [services/mail-service/README.md](services/mail-service/README.md)) | Go, PostgreSQL |
 | `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги, задачи, заметки с публичными ссылками (notes) | Go, PostgreSQL |
 | `nexus-service-frontend` | UI поверх nexus-service API | React 19, Vite, TypeScript, Zustand, TanStack Query |
 | `voice-rooms-service` | голосовые комнаты (2-10 участников): CRUD, вход/выход, серверный mute, вебхуки LiveKit — только dev, этап 1 ТЗ (см. [services/voice-rooms-service/docs/scope.md](services/voice-rooms-service/docs/scope.md)) | Go, PostgreSQL, `livekit-server-sdk-go` |
@@ -292,7 +293,8 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 | `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL` | время жизни токенов |
 | `JWT_MFA_TTL` | время жизни токена между вводом пароля и вводом кода второго фактора (не короче `AUTH_CODE_TTL`) |
 | `AUTH_CODE_TTL`, `AUTH_CODE_RESEND_COOLDOWN`, `AUTH_CODE_MAX_ATTEMPTS` | одноразовые коды подтверждения почты и второго фактора: срок жизни, пауза между письмами, лимит неверных вводов |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_TRANSPORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_FROM_NAME`, `SMTP_TIMEOUT` | отправка писем с кодами. В dev указывают на контейнер `mailpit` (`SMTP_TRANSPORT=none`, без логина); в проде обязательны и `SMTP_TRANSPORT` должен быть `starttls`/`tls` — иначе коды входа уйдут по сети открытым текстом. Пустой `SMTP_HOST` — поддерживаемый режим запуска без compose: коды пишутся в лог |
+| `MAIL_SERVICE_URL`, `MAIL_CLIENT_ID`, `MAIL_SECRET`, `MAIL_TIMEOUT` | `auth-service` → `mail-service`: письма с кодами уходят в очередь почтовика подписанным запросом. В dev почтовик в стеке (`http://mail-service:8080`), в проде — на отдельном сервере, `MAIL_SERVICE_URL` только `https`, `MAIL_SECRET` совпадает с секретом клиента `auth` в `MAIL_API_KEYS` почтовика |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_TRANSPORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_FROM_NAME`, `SMTP_TIMEOUT` | только `mail-service` (в dev): куда он отдаёт письма. По умолчанию — контейнер `mailpit` (`SMTP_TRANSPORT=none`, без логина). В проде SMTP настраивается на почтовом сервере (`services/mail-service/deploy/.env`), у платформы этих переменных нет |
 | `MAILPIT_UI_PORT` | только dev: порт веб-интерфейса mailpit на хосте (по умолчанию `8025`) |
 | `COOKIE_SECURE`, `COOKIE_DOMAIN`, `COOKIE_PATH_PREFIX` | параметры cookie с токенами (для локальной разработки по http — `COOKIE_SECURE=false`; в проде всегда `true`, задаётся compose-файлом напрямую) |
 | `AUTH_SERVICE_NAME`, `AUTH_SERVICE_PORT`, `NEXUS_SERVICE_NAME`, `SERVICE_ENV` | имя/порт/окружение сервисов |
@@ -300,6 +302,7 @@ Dev — [.env.example](.env.example), прод — [.env.prod.example](.env.prod
 | `LIVEKIT_PUBLIC_WS_URL` | адрес LiveKit, который получает браузер через gateway (по умолчанию `ws://localhost/livekit`) |
 | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | доступ в Grafana (в dev есть дефолты `admin`/`admin`, в проде обязательны) |
 | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_CONSOLE_PORT`, `MINIO_NEXUS_BUCKET` | учётка, порт консоли и бакет MinIO — единственного файлового хранилища `nexus-service`, обязателен (в dev есть ещё `MINIO_API_PORT` — S3 API наружу; в проде порт наружу не публикуется, а сама учётка обязательна) |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | `nexus-service`: Web Push для напоминаний о мероприятиях. Необязательны — без ключей уведомления выключены. Пара ключей генерируется один раз (`npx web-push generate-vapid-keys`); смена ключей отключает все подписанные устройства. `VAPID_SUBJECT` — контакт для push-сервисов, email или https-адрес |
 | `DOMAIN` | только прод: домен для TLS-сертификата и `server_name` gateway |
 | `CERTBOT_EMAIL` | только прод: контактный email для Let's Encrypt |
 
