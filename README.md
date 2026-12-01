@@ -38,7 +38,7 @@
 | `gateway` | единая точка входа, проксирование `/api/auth/**`, `/api/nexus/**`, авторизация запросов к сервисам через `auth_request`, rate-limit, JSON-логи | nginx |
 | `auth-service` | регистрация с подтверждением почты, вход с необязательным вторым фактором, JWT (access + refresh в cookie), пользователи | Go, PostgreSQL |
 | `mail-service` | очередь исходящих писем: клиенты (пока только `auth-service`) кладут письмо подписанным HTTP-запросом, воркер доставляет по SMTP с повторами; в проде живёт на отдельном сервере (см. [services/mail-service/README.md](services/mail-service/README.md)) | Go, PostgreSQL |
-| `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги, задачи, заметки с публичными ссылками (notes) | Go, PostgreSQL |
+| `nexus-service` | буфер обмена (clipboards), шаринг файлов по токену (file shares), закладки с группами/тегами (bookmarks), каталоги, задачи, заметки с публичными ссылками (notes), вики — дерево страниц в Markdown с выгрузкой хранилищем Obsidian (wiki, [docs/tz-wiki.md](docs/tz-wiki.md)) | Go, PostgreSQL |
 | `nexus-service-frontend` | UI поверх nexus-service API | React 19, Vite, TypeScript, Zustand, TanStack Query |
 | `voice-rooms-service` | голосовые комнаты (2-10 участников): CRUD, вход/выход, серверный mute, вебхуки LiveKit — только dev, этап 1 ТЗ (см. [services/voice-rooms-service/docs/scope.md](services/voice-rooms-service/docs/scope.md)) | Go, PostgreSQL, `livekit-server-sdk-go` |
 | `livekit` | self-hosted SFU для voice-rooms-service (медиатранспорт, сигналинг) — только dev | LiveKit Server |
