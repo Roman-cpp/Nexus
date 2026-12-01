@@ -1,9 +1,6 @@
 # Dev-образ с hot-reload: исходники монтируются volume'ом, air пересобирает при изменениях
 FROM golang:1.26-alpine
 
-# CGO не нужен: хранилище — Postgres через pgx (чистый Go)
-ENV CGO_ENABLED=0
-
 RUN go install github.com/air-verse/air@latest
 
 WORKDIR /app

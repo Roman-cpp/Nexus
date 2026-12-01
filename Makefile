@@ -2,8 +2,8 @@
 # Dev читает переменные из .env (подхватывается docker compose автоматически),
 # прод — из .env.prod, поэтому для него нужен явный --env-file.
 
-DEV_FILE  := docker-compose-dev.yml
-PROD_FILE := docker-compose-prod.yml
+DEV_FILE  := compose-dev.yml
+PROD_FILE := compose-prod.yml
 PROD_ENV  := .env.prod
 
 DC_DEV  := docker compose -f $(DEV_FILE)
@@ -13,6 +13,11 @@ DC_PROD := docker compose -f $(PROD_FILE) --env-file $(PROD_ENV)
 s :=
 
 .DEFAULT_GOAL := help
+
+# ── Git ───────────────────────────────────────────────────────────────────────
+
+git-clone:
+	scripts/git/clon.bash
 
 # ── Dev ───────────────────────────────────────────────────────────────────────
 
